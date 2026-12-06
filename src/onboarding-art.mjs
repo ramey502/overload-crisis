@@ -5,9 +5,12 @@ import {
   ROTATION_TIP,
   DECISION_TITLE,
   CHECKOUT_HELP,
+  DEPARTURE_HELP,
   CONTINUE_HELP,
   incomeHelp,
+  loadedHelp,
 } from './onboarding.mjs';
+import { landingOrderHint, landingOrderLabel } from './risk-presentation.mjs';
 
 const brown = '#67372c';
 const cream = '#fff5d7';
@@ -143,7 +146,7 @@ function dragTrail(ctx, width, height, deckY, cardBottom, age, reduced) {
   ctx.restore();
 }
 
-export function drawOnboarding(ctx, hint, { width, height, deckY, rotation, reduced }) {
+export function drawOnboarding(ctx, hint, { width, height, deckY, rotation, order, fitHint, reduced }) {
   if (!hint) return;
   // Short stages have a tall trolley handle beside the usable space above the deck.
   const compact = height < 285;
@@ -156,7 +159,7 @@ export function drawOnboarding(ctx, hint, { width, height, deckY, rotation, redu
     const y = 64;
     const h = hint.rotationNeeded ? (compact ? 92 : 69) : compact ? 63 : 50;
     panel(ctx, x, y, w, h, 13);
-    label(ctx, INTRO_TITLE, mid, y + 17, 17, brown, 800);
+    label(ctx, fitHint ? '试试三角门挡' : INTRO_TITLE, mid, y + 17, 17, brown, 800);
     if (compact) {
       const comma = DRAG_HELP.indexOf('，') + 1;
       label(ctx, DRAG_HELP.slice(0, comma), mid, y + 36, 12);
@@ -198,11 +201,15 @@ export function drawOnboarding(ctx, hint, { width, height, deckY, rotation, redu
   } else {
     const y = 46;
     if (!reduced) ctx.globalAlpha = Math.min(1, (3.8 - hint.age) / 0.32);
-    panel(ctx, x, y, w, compact ? 94 : 82, 13);
+    panel(ctx, x, y, w, order?.nextUpright || (compact && !order && !fitHint) ? 98 : 82, 13);
     label(ctx, DECISION_TITLE, mid, y + 15, 16, coral, 800);
-    label(ctx, incomeHelp(hint.score), mid, y + 34, 12);
-    label(ctx, CHECKOUT_HELP, mid, y + 52, 12, coral, 800);
-    if (compact) {
+    label(ctx, hint.deliveryRun ? loadedHelp(hint.score) : incomeHelp(hint.score), mid, y + 34, 12);
+    label(ctx, hint.deliveryRun ? DEPARTURE_HELP : CHECKOUT_HELP, mid, y + 52, 12, coral, 800);
+    if (order) {
+      label(ctx, landingOrderLabel(order), mid, y + 69, 12, '#276347', 800);
+      if (order.nextUpright) label(ctx, landingOrderHint(order), mid, y + 85, 11);
+    } else if (fitHint) label(ctx, fitHint, mid, y + 69, 11, '#276347', 800);
+    else if (compact) {
       const comma = CONTINUE_HELP.indexOf('，') + 1;
       label(ctx, CONTINUE_HELP.slice(0, comma), mid, y + 68, 12);
       label(ctx, CONTINUE_HELP.slice(comma), mid, y + 82, 12);

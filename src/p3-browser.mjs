@@ -29,7 +29,8 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
     );
     if (lastLayout === signature) return;
     lastLayout = signature;
-    const focused = document.activeElement?.getAttribute('aria-label');
+    const focused = buttons.contains(document.activeElement)
+      ? document.activeElement.getAttribute('aria-label') : null;
     buttons.replaceChildren(
       ...panel.controls.map(({ x, y, w, h, label }, i) => {
         const b = document.createElement('button');
@@ -47,10 +48,10 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
         return b;
       }),
     );
-    if (focused)
-      Array.from(buttons.children)
-        .find((b) => b.getAttribute('aria-label') === focused)
-        ?.focus({ preventScroll: true });
+    if (focused) {
+      const next = Array.from(buttons.children).find((b) => b.getAttribute('aria-label') === focused);
+      (next ?? buttons.firstElementChild)?.focus({ preventScroll: true });
+    }
   }
   screen.onpointerdown = (e) => {
     if (pointer || !e.isPrimary) return;

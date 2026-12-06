@@ -1,8 +1,12 @@
 import { createGame } from './physics.mjs';
 import { freightTier } from './shapes.mjs';
+import { dailyFreight, dailyFreightCeiling } from './loading-freight.mjs';
+import { DELIVERY_ROUTES } from './delivery-routes.mjs';
 
 export const CHALLENGE_VERSION = 1;
 export const SEQUENCE_VERSION = 1;
+export const DAILY_SEQUENCE_VERSION = 2;
+export const DAILY_RECORD_VERSION = 4;
 export const ROUNDS = 6;
 export const CHALLENGE_VEHICLE = 'trolley';
 export const EXPIRED_INVITATION = {
@@ -32,7 +36,7 @@ export function chinaDate(now = Date.now(), daysAgo = 0) {
 export function dailyOrder(now = Date.now()) {
   const date = chinaDate(now);
   let seed = 2166136261;
-  for (const char of `one-more-daily:${CHALLENGE_VERSION}:${SEQUENCE_VERSION}:${date}`)
+  for (const char of `one-more-daily:${CHALLENGE_VERSION}:${DAILY_SEQUENCE_VERSION}:${date}`)
     seed = Math.imul(seed ^ char.charCodeAt(0), 16777619);
   return { mode: 'daily', date, seed: seed >>> 0 };
 }
@@ -70,7 +74,11 @@ export function challengeQuery(order, result) {
   return INVITE_FIELDS.map((key, index) => `${key}=${values[index]}`).join('&');
 }
 
-export function validHaul(result) {
+export function validHaul(result, sequence = SEQUENCE_VERSION) {
+  const unitCeiling = sequence > SEQUENCE_VERSION ? dailyFreightCeiling : maxFreight;
+  const baseCeiling = (result?.delivered ?? 0) * unitCeiling;
+  const ceiling = sequence > SEQUENCE_VERSION
+    ? baseCeiling + Math.floor(baseCeiling * DELIVERY_ROUTES.shortcut.premium) : baseCeiling;
   return (
     result &&
     Number.isInteger(result.delivered) &&
@@ -81,7 +89,7 @@ export function validHaul(result) {
     result.delivered + result.lost <= ROUNDS &&
     Number.isInteger(result.score) &&
     result.score >= result.delivered * minFreight &&
-    result.score <= result.delivered * maxFreight
+    result.score <= ceiling
   );
 }
 
@@ -122,12 +130,17 @@ export function readChallengeEntry(query, now = Date.now()) {
 }
 
 export function startHaul(Matter, order) {
+  const daily = order.mode === 'daily';
   const config = {
-    title: order.mode === 'daily' ? '今日搬运单' : '好友同货挑战',
-    objective: order.mode === 'daily' ? order.date : '同车 · 同序列',
+    title: daily ? '今日搬运单' : '好友同货挑战',
+    objective: daily ? order.date : '同车 · 同序列',
     count: ROUNDS,
   };
-  const game = createGame(Matter, order.seed, { vehicle: CHALLENGE_VEHICLE, roundLimit: ROUNDS });
+  const game = createGame(Matter, order.seed, {
+    vehicle: CHALLENGE_VEHICLE, roundLimit: ROUNDS, deliveryRun: daily,
+    skillOffers: daily ? dailyFreight(order.seed) : undefined,
+  });
+  game.loadBalance = daily;
   let result = null;
   return {
     config,
@@ -140,11 +153,13 @@ export function startHaul(Matter, order) {
       return game.drop(shape.id, x, y, angle);
     },
     autoCheckout() {
-      if (game.placed === ROUNDS) game.checkout();
+      if (!daily && game.placed === ROUNDS) game.checkout();
     },
     finish() {
       if (result || game.phase !== 'finished') return null;
       result = settledHaul({ score: game.score, delivered: game.cargo.length, lost: game.lost });
+      if (game.route) result.routeName = game.route.name;
+      if (game.brakedBump >= 0) result.brakedBump = game.brakedBump;
       return result;
     },
   };

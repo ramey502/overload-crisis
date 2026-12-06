@@ -1,29 +1,27 @@
+import { DELIVERY_ROUTES } from './delivery-routes.mjs';
+
 export const pages = Object.freeze({
   home: '主大厅',
   'classic-game': '经典装载',
   'classic-result': '经典结算',
-  'challenge-hub': '挑战中心',
+  more: '更多',
+  'challenge-hub': '其他玩法',
+  training: '装货练习',
+  orders: '运输订单',
   'challenge-setup': '挑战准备',
   'transport-game': '运输挑战',
   'transport-result': '运输结算',
   garage: '我的车库',
-  'vehicle-detail': '车辆详情',
-  'activity-hub': '活动中心',
+  'activity-hub': '活动与奖励',
   'activity-detail': '活动详情',
-  records: '纪录与成就',
+  records: '历史成绩',
 });
-export const tabs = [
-  ['home', '首页'],
-  ['challenge-hub', '挑战'],
-  ['garage', '车库'],
-  ['activity-hub', '活动'],
-];
 const runPages = new Set(['classic-game', 'classic-result', 'transport-game', 'transport-result']);
 const status = { locked: '未达成', ready: '可领取', claimed: '已领取' };
 
 export function createStation(host) {
   const { services, sound } = host;
-  const { profile: career, activities, inventory, config: catalog } = services;
+  const { profile: career, activities, config: catalog } = services;
   const {
     classic: records,
     hauling: haulingRecords,
@@ -32,7 +30,6 @@ export function createStation(host) {
   } = services.records;
   const {
     vehicles,
-    cosmetics,
     rounds,
     canUseVehicle,
     skillCards,
@@ -53,7 +50,9 @@ export function createStation(host) {
     changed();
   }
   function tab(id) {
-    stack = id === 'home' ? [{ id }] : [{ id: 'home' }, { id }];
+    stack = [{ id: 'home' }];
+    if (id === 'activity-hub' || id === 'challenge-hub') stack.push({ id: 'more' });
+    if (id !== 'home') stack.push({ id });
     clear();
   }
   function go(id, data = {}) {
@@ -86,9 +85,6 @@ export function createStation(host) {
     };
     changed();
   }
-  function resultAction(result, ok) {
-    output(result?.ok ? ok : '操作未保存，请重试');
-  }
   const action = (label, run, detail = '', icon, primary = false) => ({
     label,
     run,
@@ -97,8 +93,6 @@ export function createStation(host) {
     primary,
   });
   const info = (label, detail) => ({ label, detail });
-  const recordLink = () =>
-    action('纪录与成就', () => go('records'), '查看分类成绩与收藏', 'achievements');
   function setup(kind, data = {}) {
     go('challenge-setup', {
       kind,
@@ -135,7 +129,7 @@ export function createStation(host) {
   }
   function pause() {
     if (!['classic-game', 'transport-game'].includes(current().id) || pending) return;
-    const pausePanel = { title: '已暂停', body: '继续本局，或重新装这一组货。' };
+    const pausePanel = { title: '已暂停' };
     const transport = current().id === 'transport-game';
     const exit = () => {
       host.exit(transport);
@@ -147,6 +141,13 @@ export function createStation(host) {
       action('重新开始', () => confirm('放弃当前进度并重试？', retry, pausePanel)),
       action('退出本局', () => confirm('放弃本局并返回？', exit, pausePanel)),
     ];
+    const toggleAudio = () => {
+      sound.toggle();
+      audio.label = sound.enabled ? '关闭音效' : '开启音效';
+      changed();
+    };
+    const audio = action(sound.enabled ? '关闭音效' : '开启音效', toggleAudio);
+    pausePanel.actions.splice(1, 0, audio);
     if (transport)
       pausePanel.actions.splice(
         1,
@@ -163,17 +164,28 @@ export function createStation(host) {
     modal = pausePanel;
     changed();
   }
-  function settings() {
-    modal = {
-      title: '设置',
-      actions: [
-        action(sound.enabled ? '关闭音效' : '开启音效', () => {
-          sound.toggle();
-          settings();
-        }),
-        action('完成', back),
-      ],
-    };
+  function chooseDelivery(game, send) {
+    if (current().id !== 'classic-game' || pending) return;
+    const choices = Object.entries(DELIVERY_ROUTES).map(([id, route]) => {
+      const total = game.score + Math.floor(game.score * route.premium);
+      const quote = `最高 ¥${total}`;
+      return { ...action(`${route.name} · ${quote}`, () => {
+        back();
+        send(id);
+      }, route.detail), name: route.name, quote };
+    });
+    modal = { kind: 'delivery', title: '这趟走哪条路？', body: game.roadWarning || '只结算留在车上的货',
+      actions: [...choices, action(game.offers.length ? '继续装货' : '返回', back)] };
+    changed();
+  }
+  function resultOptions(retry, share) {
+    if (current().id !== 'classic-result') return;
+    const option = (label, run) => action(label, () => { back(); run(); });
+    modal = { title: '本局选项', actions: [
+      ...(retry ? [option('同批货再试', retry)] : []),
+      option('分享成绩', share),
+      action('返回结算', back),
+    ] };
     changed();
   }
   function challengeModel(p, car) {
@@ -183,48 +195,20 @@ export function createStation(host) {
       description,
       eligible = true,
       config = { ...p };
-    if (kind === 'daily' || kind === 'friend') {
+    if (kind === 'friend') {
       const order = p.order;
-      title = kind === 'daily' ? '每日搬运单' : '好友同货';
+      title = '好友同货';
       description = '经典推车 · 固定货组 · 最多 ' + rounds + ' 件';
       list.push(
         info(
           '按最终实收比较',
           order.opponent
             ? '好友实收 ¥' + order.opponent.score
-            : kind === 'daily'
-              ? order.date
-              : '好友将使用相同的供货顺序',
+            : '好友将使用相同的供货顺序',
         ),
       );
-      if (kind === 'daily')
-        list.push(
-          info(
-            '今日成绩',
-            haulingRecords.today() ? '最佳 ¥' + haulingRecords.today().best.score : '尚未完成',
-          ),
-        );
-      eligible = kind !== 'friend' || currentFriendSeed(order.seed);
+      eligible = currentFriendSeed(order.seed);
       if (!eligible) list.push(info('好友单已过期', '请好友重新分享'));
-    } else if (kind === 'skill') {
-      title = '技巧训练';
-      description = '选择一项训练，使用指定车辆和货组';
-      const cards = skillCards(career.snapshot, skillRecords.get);
-      const selected = cards.find((c) => c.challenge.id === p.choice) ?? cards[0];
-      config.choice = selected.challenge.id;
-      eligible = selected.unlocked;
-      for (const c of cards)
-        list.push(
-          action(
-            (c === selected ? '✓ ' : '') + c.challenge.title,
-            () => {
-              p.choice = c.challenge.id;
-              changed();
-            },
-            c.vehicle.name + ' · ' + (c.unlocked ? c.challenge.summary : '尚未解锁'),
-          ),
-        );
-      list.push(info('训练纪录', selected.record ? '最佳 ¥' + selected.record.best : '尚未完成'));
     } else if (kind === 'transport') {
       title = '运输挑战';
       description = '同组货物 · 自动行驶，到站停稳后清点';
@@ -268,22 +252,6 @@ export function createStation(host) {
             : '该车与工况暂无送达纪录',
         ),
       );
-    } else if (kind === 'order') {
-      title = '运输订单';
-      description = car.name + ' · 指定货物与摆放目标';
-      const orders = transportOrders(car.id);
-      config.choice = p.choice ?? orders[0].id;
-      for (const o of orders)
-        list.push(
-          action(
-            (config.choice === o.id ? '✓ ' : '') + o.title,
-            () => {
-              p.choice = o.id;
-              changed();
-            },
-            o.detail,
-          ),
-        );
     } else {
       const token = activities.start(kind);
       title = token?.title ?? '活动已结束';
@@ -296,7 +264,7 @@ export function createStation(host) {
       list.push(
         action(kind === 'transport' ? '开始装货' : '开始挑战', () => begin(config), '', null, true),
       );
-    return { title, description, list, hero: kind === 'transport' ? car : null };
+    return { title, description, list };
   }
   function model() {
     const p = current(),
@@ -304,145 +272,79 @@ export function createStation(host) {
     const car =
       vehicles.find((v) => v.id === (p.vehicle ?? state.preferred.vehicle)) ?? vehicles[0];
     const owned = vehicles.filter((v) => canUseVehicle(state, v.id));
-    const collected = cosmetics.filter((c) => inventory.hasEntitlement(c.cosmeticId));
     const sections = () => activities.sections();
     const today = haulingRecords.today();
-    const daily = () => setup('daily', { order: dailyOrder() });
     const data = { title: pages[p.id], list: [] },
       list = data.list;
     switch (p.id) {
       case 'home':
         return {
           title: car.name,
-          description: car.subtitle,
           hero: car,
-          list: [
+          list: [],
+          homeActions: [
             action('开始搬运', () => begin({ kind: 'classic', vehicle: car.id }), '', null, true),
-            action(
-              '今日搬运单',
-              () => {
-                tab('challenge-hub');
-                daily();
-              },
-              today
-                ? '已完成 ' + today.count + ' 次 · 最佳 ¥' + today.best.score
-                : '今日待接单 · 同车同货',
-              'daily',
-            ),
-            action(
-              '我的纪录',
-              () => go('records'),
-              '本车最佳 ¥' +
-                records.best(car.id) +
-                '   累计运费 ¥' +
-                state.total +
-                '   车辆 ' +
-                owned.length +
-                '/4',
-              'achievements',
-            ),
+            action('换车', () => go('garage')),
+            action('更多', () => go('more')),
           ],
         };
+      case 'more':
+        list.push(
+          action('每日搬运单', () => begin({ kind: 'daily', order: dailyOrder() }),
+            today ? '今日最佳 ¥' + today.best.score : '每天一组固定货物'),
+          action('装货练习', () => go('training'), '搭桥、重心与平衡'),
+          action('其他玩法', () => go('challenge-hub')),
+          action('活动与奖励', () => go('activity-hub')),
+          action('历史成绩', () => go('records')),
+        );
+        if (catalog.cosmeticsEnabled)
+          list.push(action('外观', () => {
+            p.vehicle = car.id;
+            host.shop(car.id);
+          }));
+        break;
       case 'challenge-hub':
         list.push(
-          action(
-            '每日搬运单',
-            daily,
-            today ? '今日最佳 ¥' + today.best.score : '今日固定货组 · 待挑战',
-            'daily',
-          ),
-          action(
-            '好友同货',
-            () => setup('friend', { order: p.invite ?? friendOrder() }),
-            '使用相同的车和货物比实收',
-            'event',
-          ),
-          action('技巧训练', () => setup('skill'), '练习搭桥、旋转和稳稳送达', 'weekly'),
+          action('好友同货', () => setup('friend', { order: p.invite ?? friendOrder() }),
+            '用同一组货物比实收'),
+          action('运输订单', () => go('orders'), '按要求摆放货物'),
         );
         if (catalog.transportEnabled)
-          list.push(
-            action('运输挑战', () => setup('transport'), '平缓运输推荐 · 标准运输进阶', 'cargo'),
-          );
-        list.push(
-          action('运输订单', () => setup('order'), '按要求摆放指定货物', 'cargo'),
-          recordLink(),
-        );
+          list.push(action('运输挑战', () => setup('transport')));
+        break;
+      case 'training':
+        for (const { challenge, unlocked, record, vehicle } of skillCards(state, skillRecords.get)) {
+          const detail = unlocked
+            ? challenge.summary + (record ? ' · 最佳 ¥' + record.best : '')
+            : '解锁' + vehicle.name + '后可玩';
+          list.push(unlocked
+            ? action(challenge.title, () => begin({ kind: 'skill', choice: challenge.id }), detail)
+            : info(challenge.title, detail));
+        }
+        break;
+      case 'orders':
+        data.description = car.name;
+        for (const order of transportOrders(car.id))
+          list.push(action(order.title, () => begin({ kind: 'order', vehicle: car.id, choice: order.id }), order.detail));
         break;
       case 'challenge-setup':
         return challengeModel(p, car);
       case 'garage':
-        data.description = '已解锁 ' + owned.length + '/4 辆 · 累计运费 ¥' + state.total;
-        for (const v of vehicles)
-          list.push({
-            ...action(
-              v.name,
-              () => go('vehicle-detail', { vehicle: v.id }),
-              v.id === state.preferred.vehicle
-                ? '当前车辆'
-                : owned.includes(v)
-                  ? '已拥有 · ' + v.subtitle
-                  : '累计 ¥' + v.unlockAt + ' 解锁 · 还差 ¥' + (v.unlockAt - state.total),
-            ),
-            vehicle: v,
-          });
-        break;
-      case 'vehicle-detail': {
-        data.title = car.name;
-        data.description = car.subtitle;
-        data.hero = car;
-        const equipped = inventory.equipped(car.id).vehicle;
-        const id = p.skin ?? equipped;
-        data.skin = id;
-        if (owned.includes(car))
-          list.push(
-            action(car.id === state.preferred.vehicle ? '当前出车车辆' : '设为出车车辆', () => {
-              career.prefer({ vehicle: car.id });
-              changed();
-            }),
-          );
-        else list.push(info('车辆尚未解锁', '累计运费 ¥' + state.total + ' / ¥' + car.unlockAt));
-        if (catalog.cosmeticsEnabled) {
-          for (const item of cosmetics.filter((c) => c.category === 'vehicle')) {
-            const has = inventory.hasEntitlement(item.cosmeticId);
-            list.push(
-              action(
-                (id === item.cosmeticId ? '✓ ' : '') + item.displayName,
-                () => {
-                  p.skin = item.cosmeticId;
-                  changed();
-                },
-                item.cosmeticId === equipped
-                  ? '已装备'
-                  : has
-                    ? '已收藏 · 可试装'
-                    : item.acquisitionSources.includes('free')
-                      ? '商店免费领取'
-                      : item.acquisitionLabel,
-              ),
-            );
-          }
-          if (owned.includes(car) && inventory.hasEntitlement(id) && id !== equipped)
-            list.push(
-              action(
-                '装备此外观',
-                () => resultAction(inventory.equipCosmetic(id, car.id), '已装备'),
-                '',
-                null,
-                true,
-              ),
-            );
-          list.push(
-            action('外观搭配与商店', () => host.shop(car.id), '包装、主题、配件与收藏'),
-            action('恢复默认外观', () =>
-              confirm('恢复这辆车的默认搭配？', () => {
-                p.skin = undefined;
-                resultAction(inventory.restoreDefaults(car.id), '已恢复默认搭配');
-              }),
-            ),
-          );
+        data.description = '累计运费 ¥' + state.total;
+        for (const v of vehicles) {
+          const currentCar = v.id === state.preferred.vehicle;
+          const best = records.best(v.id);
+          const detail = owned.includes(v)
+            ? [currentCar ? '当前车辆' : v.subtitle, best ? '最佳 ¥' + best : ''].filter(Boolean).join(' · ')
+            : '还差 ¥' + (v.unlockAt - state.total) + ' 解锁';
+          const select = () => {
+            career.prefer({ vehicle: v.id });
+            back();
+          };
+          const row = !owned.includes(v) || currentCar ? info(v.name, detail) : action(v.name, select, detail);
+          list.push({ ...row, vehicle: v });
         }
         break;
-      }
       case 'activity-hub':
         for (const s of sections())
           list.push(
@@ -454,7 +356,6 @@ export function createStation(host) {
             ),
           );
         if (!list.length) list.push(info('暂无开放活动', '开放后可在这里查看任务与奖励'));
-        list.push(recordLink());
         break;
       case 'activity-detail': {
         const section = sections().find((s) => s.id === p.section);
@@ -482,62 +383,23 @@ export function createStation(host) {
         break;
       }
       case 'records': {
-        data.description = '本机纪录 · 按玩法与车辆分别展示';
-        for (const v of vehicles)
-          list.push(
-            info(v.name, records.best(v.id) ? '经典最佳 ¥' + records.best(v.id) : '暂无经典成绩'),
-          );
-        const transportRows = trips();
-        for (const [retained, title] of [
-          [false, '运输 · 正常送达'],
-          [true, '运输 · 未完成配送'],
-        ]) {
-          const rows = transportRows.filter((r) => r.retained === retained);
-          list.push(info(title, rows.length ? '按同车、同组、同规则分别记录' : '暂无记录'));
-          for (const row of rows) {
-            const vehicle = vehicles.find((v) => v.id === row.vehicle);
-            const profile = { gentle: '平缓', standard: '标准' }[row.profile] ?? row.profile;
-            list.push(
-              info(
-                vehicle.name +
-                  ' · ' +
-                  profile +
-                  (retained ? ' · 保留 ¥' : ' · 最佳实收 ¥') +
-                  row.amount,
-                '货组 ' +
-                  row.seed +
-                  ' · ' +
-                  [row.rule, '供货' + row.supply, row.model, row.route].join(' / '),
-              ),
-            );
-          }
+        for (const v of vehicles) {
+          const best = records.best(v.id);
+          if (best) list.push(info(v.name, '最佳 ¥' + best));
         }
         for (const s of skillCards(state, skillRecords.get))
-          list.push(
-            info(s.challenge.title, s.record ? '技巧最佳 ¥' + s.record.best : '暂无训练成绩'),
-          );
-        list.push(
-          info(
-            '每日与好友成绩',
-            haulingRecords.dailyHistory().length || haulingRecords.friendHistory().length
-              ? '本机最近记录'
-              : '暂无挑战记录',
-          ),
-        );
+          if (s.record) list.push(info(s.challenge.title, '练习最佳 ¥' + s.record.best));
         for (const h of haulingRecords.dailyHistory())
           list.push(info(h.date, '每日最佳 ¥' + h.best.score + ' · 最近 ¥' + h.latest.score));
         for (const h of haulingRecords.friendHistory())
           list.push(info('好友同货 · ' + h.seed, '本局实收 ¥' + h.result.score));
-        list.push(
-          info('车辆与外观收藏', owned.length + '/4 辆 · 已拥有 ' + collected.length + ' 款外观'),
-          info(
-            '已获徽章',
-            collected
-              .filter((c) => c.category === 'badge')
-              .map((c) => c.displayName)
-              .join('、') || '尚未获得徽章',
-          ),
-        );
+        for (const row of trips()) {
+          const vehicle = vehicles.find((v) => v.id === row.vehicle);
+          const profile = { gentle: '平缓', standard: '标准' }[row.profile] ?? row.profile;
+          list.push(info(vehicle.name + ' · ' + (row.retained ? '中途保留 ¥' : '送达 ¥') + row.amount,
+            profile + ' · 货组 ' + row.seed));
+        }
+        if (!list.length) list.push(info('暂无成绩', '完成一趟搬运后，成绩会显示在这里。'));
         break;
       }
     }
@@ -549,7 +411,8 @@ export function createStation(host) {
     tab,
     phase,
     pause,
-    settings,
+    chooseDelivery,
+    resultOptions,
     returnFromRun,
     reselect() {
       if (runPages.has(current().id)) stack.pop();
@@ -561,11 +424,11 @@ export function createStation(host) {
     get vehicle() {
       return current().vehicle;
     },
-    get section() {
-      return stack.find((p) => p.id !== 'home' && tabs.some(([id]) => p.id === id))?.id ?? 'home';
-    },
     get modal() {
       return modal;
+    },
+    get overlaysClassic() {
+      return !!modal && (current().id === 'classic-game' || current().id === 'classic-result');
     },
     get loading() {
       return pending;

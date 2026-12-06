@@ -15,6 +15,11 @@ const cargo = [
   'basket',
   'fridge',
   'gramophone',
+  'wedge',
+  'hex',
+  'hammer',
+  'spool',
+  'sack',
 ];
 const rewardLabels = {
   'vehicle-festival': '每周挑战奖励',

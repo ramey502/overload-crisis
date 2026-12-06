@@ -22,18 +22,6 @@
       <header class="masthead">
         <h1 class="game-logo"><span class="sr-only">超载危机</span></h1>
         <div class="header-tools">
-          <button id="sound" class="icon-button" aria-label="关闭声音" aria-pressed="true">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              aria-hidden="true"
-            >
-              <path d="M11 5 6 9H3v6h3l5 4V5Z" />
-              <path class="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14" />
-            </svg>
-          </button>
           <span class="load">已装 <b id="loaded">0</b><small> 件</small></span>
         </div>
         <div class="earnings">
@@ -45,8 +33,10 @@
           <span id="lost-count" aria-hidden="true">掉落 0/3</span>
         </div>
       </header>
-      <section id="stage" aria-label="装货区，将选好的箱子拖到推车上方，松手放下">
-        <button id="game-pause" class="p3-entry">暂停</button><span id="current-car"></span>
+      <section id="stage" aria-label="装货区，拖动选好的货物，松手放下">
+        <div class="stage-tools">
+          <button id="game-pause" type="button">暂停</button><span id="current-car"></span>
+        </div>
         <button id="p3-live-open" class="p3-entry" hidden>活动中心</button>
         <button id="dispatch-open" hidden>我的车库</button>
         <button id="challenge-open" hidden>搬运挑战</button>
@@ -56,24 +46,20 @@
           <button id="skill-quick-retry" hidden>重试</button>
         </div>
         <div id="transport-hud" role="status" aria-live="polite" hidden><strong></strong><span></span></div>
-        <div id="career-goal">
-          <span id="career-caption"></span
-          ><progress id="career-meter" max="1" value="0" aria-label="新车解锁进度"></progress>
-        </div>
         <canvas id="world" aria-hidden="true"></canvas>
 
-        <div class="stage-caption">
-          <span id="record">个人纪录 · 待创造</span><span id="record-progress"></span>
-        </div>
         <div id="toast" role="status" aria-live="polite"></div>
         <div id="risk-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+        <div id="landing-order" class="sr-only" role="status" aria-live="polite"></div>
         <div id="onboarding-status" class="sr-only" role="status" aria-live="polite"></div>
       </section>
-      <section id="workbench" aria-label="选箱与操作">
-        <span id="turn" aria-label="第1次选择">第 1 件</span>
-        <div id="choices" aria-label="选择一个箱子"></div>
+      <section id="workbench" aria-label="选货与操作">
+        <span id="turn" aria-label="第1次选择" hidden>第 1 件</span>
+        <div id="choices" aria-label="选择一件货物"></div>
         <div class="actions">
-          <button id="checkout" disabled><span>收工</span><strong hidden></strong></button>
+          <span id="workbench-status" role="status">拖动货物上车</span>
+          <button id="rotate-cargo" type="button" aria-label="旋转货物 90 度" hidden disabled>旋转 90°</button>
+          <button id="checkout" hidden disabled><span>发车</span><strong hidden></strong></button>
         </div>
       </section>
       <div
@@ -86,46 +72,20 @@
       >
         <section class="receipt" aria-labelledby="result-title">
           <div class="receipt-coin" aria-hidden="true"></div>
-          <p class="eyebrow">搬运站 · 今日战绩</p>
-          <div id="result-stamp">稳稳到手</div>
-          <h2 id="result-title">今天就到这儿</h2>
-          <p id="result-subtitle">知道什么时候收工，也是本事。</p>
+          <h2 id="result-title">货到站了</h2>
+          <p id="result-subtitle"></p>
           <div class="receipt-total">
             <span>本车实收</span><strong>¥<b id="result-score">0</b></strong>
           </div>
           <div class="receipt-line"><span>送达货物</span><strong id="result-cargo"></strong></div>
-          <div class="receipt-line"><span id="result-loss"></span><strong id="result-loss-detail"></strong></div>
-          <div class="receipt-line"><span>累计运费</span><strong id="result-record"></strong></div>
-          <button id="result-rewards" class="order-stamp" hidden>查看本局活动奖励</button>
+          <div class="receipt-line" id="result-loss-row"><span id="result-loss"></span><strong id="result-loss-detail"></strong></div>
           <p id="result-order" class="order-stamp" hidden></p>
-          <div class="receipt-message">
-            <p id="result-message"></p>
-            <div id="result-mastery" role="group">
-              <canvas class="mastery-stars" aria-hidden="true"></canvas>
-              <span id="result-mastery-caption"></span>
-            </div>
-            <p id="result-growth-detail"></p>
-            <progress id="result-meter" max="1" value="0"></progress>
-            <small id="result-save" hidden>进度暂存本次游戏</small>
-          </div>
-          <button id="restart" aria-label="这车重试，沿用同一组候选箱子">这车重试</button>
+          <p id="result-message" class="receipt-message" hidden></p>
+          <small id="result-save" hidden>进度暂存本次游戏</small>
+          <button id="restart">再装一车</button>
           <div class="result-secondary">
-            <button id="new-run" class="secondary-result">换车接活</button>
-            <button id="share-result" class="secondary-result">
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                aria-hidden="true"
-              >
-                <path
-                  d="m14 4 7 6-7 6v-4c-5 0-8 2-11 6 0-7 4-10 11-10V4Z"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span>喊好友挑战</span>
-            </button>
+            <button id="new-run" class="secondary-result">返回大厅</button>
+            <button id="result-options" class="secondary-result">本局选项</button>
           </div>
           <p id="share-status" role="status" aria-live="polite" hidden></p>
           <textarea

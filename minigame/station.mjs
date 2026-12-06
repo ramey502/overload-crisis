@@ -54,7 +54,7 @@ export function installStation(app, art) {
     },
   });
   app.station = nav;
-  app.stationView = createStationView(nav, art, p3.mon, sound);
+  app.stationView = createStationView(nav, art, p3.mon);
   if (app.center.invitation) {
     app.center.page = null;
     nav.invitation(app.center.invitation);

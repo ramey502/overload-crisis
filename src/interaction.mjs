@@ -1,7 +1,25 @@
-import { localPolygons } from './shapes.mjs';
+import { localPolygons, parcelPose } from './shapes.mjs';
 import { DECK_Y } from './physics.mjs';
 
 export const ROTATION_HELP_KEY = 'one-more-rotation-learned-v1';
+
+export function grabDivider(game, renderer, x, y) {
+  const point = renderer.worldPoint(x, y);
+  if (!game.dividerAt(point)) return null;
+  const anchor = game.divider.position.x;
+  return { offset: anchor - point.x, x: anchor };
+}
+
+export function grabCargo(game, renderer, x, y) {
+  const cargo = game.cargoAt(renderer.worldPoint(x, y));
+  if (!cargo) return null;
+  const pose = parcelPose(cargo);
+  const anchor = renderer.screenPoint(pose.x, pose.y);
+  return {
+    ...pose, cargo, shape: cargo.shape, visualAngle: pose.angle, age: 1, dragging: false,
+    grabOffset: { x: anchor.x - x, y: anchor.y - y },
+  };
+}
 export function rotationHelp(storage) {
   let learned = false;
   try {
@@ -23,7 +41,7 @@ export function rotationHelp(storage) {
 // Only empty playfield counts. Cargo, its preview, the cart and UI are not shortcuts.
 export function emptyPlayfield(Matter, game, selected, point) {
   if (!selected || point.y >= DECK_Y) return false;
-  if (Matter.Query.point([...game.supports, ...game.cargo.map((p) => p.body)], point).length)
+  if (Matter.Query.point([...game.supports, ...game.cargo.flatMap(p => p.soft?.nodes ?? [p.body])], point).length)
     return false;
   const pos = game.placement(selected.shape, selected.x, selected.y, selected.angle);
   const c = Math.cos(-selected.angle),

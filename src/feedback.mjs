@@ -9,7 +9,8 @@ export function bridgeSupportPairs(game, parcel) {
     if (!pair.isActive) continue;
     const a = pair.bodyA.parent || pair.bodyA,
       b = pair.bodyB.parent || pair.bodyB;
-    const other = a === body ? b : b === body ? a : null;
+    const p = a.plugin.parcel, q = b.plugin.parcel;
+    const other = p === parcel ? q?.body : q === parcel ? p?.body : null;
     if (
       other?.plugin.parcel &&
       !other.plugin.parcel.lost &&
@@ -62,6 +63,7 @@ export function createTensionFeedback() {
         }
       let strongest = null;
       for (const parcel of game.cargo) {
+        if (parcel.soft) continue;
         const body = parcel.body;
         if (body.isSleeping || !contacts.has(body)) continue;
         const tilt = Math.abs(body.angle - (Math.round(body.angle / (Math.PI / 2)) * Math.PI) / 2);

@@ -22,22 +22,22 @@ function stabilize(game) {
   assert.ok(['ready', 'finished'].includes(game.phase));
 }
 
-test('daily identity uses China midnight and pins the v1 sequence', () => {
+test('daily identity uses China midnight and has six fixed rounds with distinct objects', () => {
   assert.equal(chinaDate(midnight - 1), '2026-12-02');
   assert.equal(chinaDate(midnight), '2026-12-03');
   const today = dailyOrder(midnight);
-  assert.equal(today.seed, 4045766787);
+  assert.equal(today.seed, 3281905236);
   assert.notEqual(dailyOrder(midnight - 1).seed, today.seed);
   assert.deepEqual(dailyOrder(midnight + day - 1), today);
   const a = startHaul(Matter, today);
   const b = startHaul(Matter, today);
   const expected = [
-    ['flat', 'square'],
-    ['square', 'long'],
-    ['square', 'flat'],
-    ['long', 'square'],
-    ['square', 'flat'],
-    ['long', 'flat'],
+    ['square', 'stool'],
+    ['small', 'hammer'],
+    ['sack', 'pot'],
+    ['basket', 'spool'],
+    ['hex', 'toolbox'],
+    ['long', 'ballast'],
   ];
   for (const run of [a, b]) {
     assert.equal(run.game.vehicle.id, 'trolley');
@@ -49,6 +49,29 @@ test('daily identity uses China midnight and pins the v1 sequence', () => {
         expected[i + 1] ?? [],
       );
     }
+    run.game.placed = 6;
+    run.autoCheckout();
+    assert.equal(run.game.phase, 'ready', 'the player picks the route after the last offer');
+    run.game.destroy();
+  }
+});
+
+test('choosing the first two daily pieces can leave a real gap and pay on the short route', () => {
+  const run = startHaul(Matter, dailyOrder(midnight));
+  try {
+    const { game } = run;
+    for (const [id, x] of [['square', 120], ['small', 234], ['sack', 180]]) {
+      assert.ok(game.drop(id, x, 500));
+      stabilize(game);
+    }
+    assert.equal(game.fitBonus, 18);
+    assert.equal(game.score, 56);
+    assert.ok(game.checkout('shortcut'));
+    while (game.nextBump === 0) game.step();
+    assert.ok(game.brake());
+    stabilize(game);
+    assert.deepEqual(run.finish(), { ...haul(64, 3), routeName: '颠簸近路', brakedBump: 1 });
+  } finally {
     run.game.destroy();
   }
 });
@@ -147,7 +170,7 @@ test('settled local history preserves the best, isolates modes, bounds history a
   assert.equal(outcome.saved, true);
   Object.assign(presented, outcome);
   assert.doesNotThrow(() => JSON.stringify(presented));
-  assert.deepEqual(data.get('one-more-daily-challenges-v1').entries[0].best, haul(22));
+  assert.deepEqual(data.get('one-more-daily-challenges-v4').entries[0].best, haul(22));
   assert.equal(secondTab.finish(order, haul(12)).newBest, false);
   assert.equal(secondTab.today().best.score, 22);
   assert.equal(records.finish(order, haul(22)).newBest, false);
@@ -165,14 +188,27 @@ test('settled local history preserves the best, isolates modes, bounds history a
     records.finish(friendOrder(now), haul(16));
   }
   assert.deepEqual([...data.keys()].sort(), [
-    'one-more-daily-challenges-v1',
+    'one-more-daily-challenges-v4',
     'one-more-friend-challenges-v1',
   ]);
-  assert.equal(data.get('one-more-daily-challenges-v1').entries.length, 7);
+  assert.equal(data.get('one-more-daily-challenges-v4').entries.length, 7);
   assert.equal(data.get('one-more-friend-challenges-v1').entries.length, 7);
   assert.equal(createHaulingRecords(storage).today().best.score, 12);
   canWrite = false;
   assert.equal(records.finish(dailyOrder(now), haul(22)).saved, false);
   assert.equal(records.today().best.score, 22);
   assert.equal(createHaulingRecords(storage).today().best.score, 12);
+});
+
+test('scores from the old daily stay in history and do not compete with the new freight', () => {
+  const order = dailyOrder(midnight);
+  const old = { date: order.date, count: 1, best: haul(110, 5), latest: haul(110, 5) };
+  const data = new Map([['one-more-daily-challenges-v1', { version: 1, rule: 1, sequence: 1, entries: [old] }]]);
+  const storage = { now: () => midnight, read: key => data.get(key), write: (key, value) => data.set(key, value) };
+  const records = createHaulingRecords(storage);
+  assert.equal(records.today(), null);
+  assert.deepEqual(records.dailyHistory(), [old]);
+  assert.equal(records.finish(order, haul(36)).newBest, true);
+  assert.deepEqual(createHaulingRecords(storage).today().best, haul(36));
+  assert.deepEqual(data.get('one-more-daily-challenges-v1').entries, [old]);
 });

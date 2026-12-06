@@ -32,9 +32,10 @@ export function createLayout(info) {
     rect(24, choiceY, offerWidth, choiceHeight),
     rect(40 + offerWidth, choiceY, offerWidth, choiceHeight),
   ];
-  const actionsY = height - bottom - actionsHeight + (actionsHeight - 5 - 58) / 2;
+  const actionsY = height - bottom - actionsHeight + (actionsHeight - 52) / 2;
   const actionsWidth = Math.min(324, width - 40);
-  const stage = rect(10, top + headerHeight, inner, Math.max(120, workbenchY - top - headerHeight));
+  const actionsX = (width - actionsWidth) / 2;
+  const stage = rect(0, top + headerHeight, width, Math.max(120, workbenchY - top - headerHeight));
   const short = height - top - bottom < 650;
   const receiptWidth = Math.min(340, width - 50);
   const receiptHeight = Math.min(short ? 474 : 516, height - safeTop - safeBottom - 58);
@@ -43,11 +44,16 @@ export function createLayout(info) {
     safeTop + (height - safeTop - safeBottom - receiptHeight) / 2,
   );
   const receipt = rect((width - receiptWidth) / 2, receiptY, receiptWidth, receiptHeight);
-  const resultBottom = receipt.bottom - 18;
   const secondaryWidth = Math.min(128, (receiptWidth - 62) / 2);
-  const newRun = rect(width / 2 - secondaryWidth - 5, resultBottom - 44, secondaryWidth, 44);
-  const share = rect(width / 2 + 5, resultBottom - 44, secondaryWidth, 44);
-  const restart = rect((width - 144) / 2, share.y - 64, 144, 58);
+  const resultControls = (bottom) => ({
+    newRun: rect(width / 2 - secondaryWidth - 5, bottom - 44, secondaryWidth, 44),
+    share: rect(width / 2 + 5, bottom - 44, secondaryWidth, 44),
+    restart: rect((width - 144) / 2, bottom - 108, 144, 58),
+  });
+  const controls = resultControls(receipt.bottom - 18);
+  const { share, restart } = controls;
+  const compactH = Math.min(366, receiptHeight);
+  const compactReceipt = rect(receipt.x, receipt.y + (receiptHeight - compactH) / 2, receiptWidth, compactH);
   const panelWidth = Math.min(342, width - 28),
     panelHeight = Math.min(486, height - safeTop - safeBottom - 28);
   const panel = rect(
@@ -75,9 +81,8 @@ export function createLayout(info) {
     stage,
     receipt,
     resultRewards: rect(receipt.right - 146, receipt.y + 63 * receipt.height / 516 - 22, 124, 44),
-    share,
-    newRun,
-    restart,
+    ...controls,
+    compactResult: { receipt: compactReceipt, ...resultControls(compactReceipt.bottom - 16) },
     dispatchPanel: panel,
     dispatchOpen: rect(14, stage.y + 2, 96, 36),
     challengeOpen: rect(width - 120, stage.y + 2, 106, 44),
@@ -115,13 +120,12 @@ export function createLayout(info) {
       Math.max(39, headerHeight * 0.45),
     ),
     sound: rect(16, top + headerHeight - 38, 38, 38),
+    pause: rect(stage.x + 6, stage.y, 60, 44),
     lives: rect(width - 116, top + headerHeight - 34, 99, 31),
-    checkout: rect(
-      (width - Math.min(230, actionsWidth)) / 2,
-      actionsY,
-      Math.min(230, actionsWidth),
-      58,
-    ),
+    rotate: rect(actionsX, actionsY, 94, 52),
+    rotateSolo: rect((width - 94) / 2, actionsY, 94, 52),
+    checkout: rect(actionsX + 104, actionsY, actionsWidth - 104, 52),
+    checkoutSolo: rect(actionsX, actionsY, actionsWidth, 52),
     choices,
     choiceInfo: choices.map((choice) => {
       const w = Math.min(118, choice.width);

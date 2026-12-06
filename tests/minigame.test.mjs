@@ -29,6 +29,8 @@ function nativeHost({ saveFails = false, delayCard = false } = {}) {
   const wx = {
     createCanvas() {
       const textDraws = [];
+      const guideStrokes = [];
+      let dash = [], path = [];
       const ctx = new Proxy(
         {
           globalAlpha: 1,
@@ -37,7 +39,13 @@ function nativeHost({ saveFails = false, delayCard = false } = {}) {
           createLinearGradient: () => ({ addColorStop: noop }),
           clearRect: () => {
             textDraws.length = 0;
+            guideStrokes.length = 0;
           },
+          beginPath: () => { path = []; },
+          moveTo: (x, y) => path.push([x, y]),
+          lineTo: (x, y) => path.push([x, y]),
+          setLineDash: (value) => { dash = value; },
+          stroke: () => { if (dash.length && path.length === 2) guideStrokes.push(path); },
           fillText: (value) => {
             textDraws.push(value);
           },
@@ -48,6 +56,7 @@ function nativeHost({ saveFails = false, delayCard = false } = {}) {
         width: 0,
         height: 0,
         textDraws,
+        guideStrokes,
         getContext: () => ctx,
         toTempFilePath(options) {
           cards.push(options);
@@ -171,6 +180,7 @@ test('native unearned freight leaves the total at zero and can be checked out wi
   const voices = [];
   app.sound.play = (kind) => voices.push(kind);
   assert.equal(app.enabled('checkout'), false);
+  app.game.pairs[0] = [SHAPES[1], SHAPES[0]];
   assert.ok(app.game.drop('flat', 325, 300));
   settle(app);
   assert.equal(app.game.score, 0);
@@ -181,7 +191,7 @@ test('native unearned freight leaves the total at zero and can be checked out wi
   assert.ok(!voices.includes('cash'));
   assert.equal(app.enabled('checkout'), true);
   app.view.render(app, app.time, null);
-  assert.ok(host.canvases[0].textDraws.includes('收工 · ¥0'));
+  assert.ok(host.canvases[0].textDraws.includes('发车 · ¥0'));
   assert.ok(host.canvases[0].textDraws.includes('掉落 1/3'));
   app.checkout();
   settle(app);
@@ -200,6 +210,7 @@ test('native final clearing retains new freight, shows over-threshold drops and 
   };
   const app = await startNativeGame(host.wx, () => {});
   app.restart(0);
+  assert.ok(app.game.shiftDivider(276));
   const setup = [['flat', 180, 350], ['long', 180, 320], ['small', 180, 285], ['square', 180, 232]];
   for (const move of setup) {
     app.game.pairs[app.game.placed] = [SHAPES.find(({ id }) => id === move[0]), SHAPES[1]];
@@ -380,7 +391,30 @@ test('native onboarding follows real touch and settlement without changing resul
   for (const app of [first, returning, reopened]) app.game.destroy();
 });
 
-test('checkout banks income before departure; background pauses it and hidden receipt controls cannot restart', async () => {
+test('the in-trip brake uses the same workbench slot and respects the next bump', async () => {
+  const app = await startNativeGame(nativeHost().wx, () => {});
+  try {
+    app.game.pairs[0] = [SHAPES[1], SHAPES[0]];
+    assert.ok(app.game.drop('flat', 180, 360));
+    settle(app);
+    app.checkout('shortcut');
+    assert.equal(app.game.nextBump, 0);
+    while (app.game.nextBump === 0) app.step(1 / 60);
+    assert.equal(app.game.nextBump, 1);
+    const event = { changedTouches: [center(app.workbenchControls.checkout)] };
+    app.touchStart(event);
+    app.touchEnd(event);
+    assert.equal(app.game.brakedBump, 1);
+    assert.equal(app.workbenchControls.checkout, null);
+    settle(app);
+    assert.equal(app.result.roadBonus, 2);
+    assert.equal(app.result.score, 18);
+  } finally {
+    app.game.destroy();
+  }
+});
+
+test('the road pauses in background and income is banked once after the run', async () => {
   const host = nativeHost(),
     app = await startNativeGame(host.wx, () => {});
   app.game.pairs[0] = [SHAPES[1], SHAPES[0]];
@@ -388,38 +422,32 @@ test('checkout banks income before departure; background pauses it and hidden re
   settle(app);
   assert.ok(app.incomePulse);
   app.checkout();
-  settle(app);
-  assert.equal(app.departure.active, true);
-  assert.equal(app.result.score, 16);
-  assert.equal(host.saves['one-more-best'], 16, 'bank immediately, before presentation');
+  assert.equal(app.game.roadProgress, 0);
+  assert.equal(app.result, null);
+  assert.equal(host.saves['one-more-best'], undefined);
   const game = app.game,
     body = game.cargo[0].body;
-  const snapshot = JSON.stringify({
-    position: body.position,
-    angle: body.angle,
-    score: game.score,
-  });
   const retry = center(app.layout.restart);
   host.hooks.TouchStart({ changedTouches: [retry] });
   host.hooks.TouchEnd({ changedTouches: [retry] });
   assert.equal(app.game, game);
   app.frame(1000);
   app.frame(1050);
-  const progress = app.departure.progress;
+  const progress = app.game.roadProgress;
   assert.ok(progress > 0);
+  const snapshot = JSON.stringify(body.position);
   host.hooks.Hide();
   app.frame(300000);
-  assert.equal(app.departure.progress, progress);
+  assert.equal(app.game.roadProgress, progress);
+  assert.equal(JSON.stringify(body.position), snapshot);
   host.hooks.Show({});
   app.frame(600000);
-  assert.equal(app.departure.progress, progress);
-  for (let i = 0; i < 90; i++) app.frame(600000 + (i + 1) * 17);
+  assert.equal(app.game.roadProgress, progress);
+  for (let i = 0; i < 150; i++) app.frame(600000 + (i + 1) * 17);
   assert.equal(app.departure.active, false);
-  assert.equal(app.departure.progress, 1);
-  assert.equal(
-    JSON.stringify({ position: body.position, angle: body.angle, score: game.score }),
-    snapshot,
-  );
+  assert.equal(app.result.score, 16);
+  assert.equal(host.saves['one-more-best'], 16);
+  assert.equal(app.career.snapshot.runs, 1);
   assert.equal(app.controlAt(retry.clientX, retry.clientY), 'restart');
   app.restart();
   assert.equal(app.departure.progress, 0);
@@ -654,7 +682,9 @@ test('turning every cargo shape preserves visible drag bounds on portrait screen
     });
     app.resize();
     const stage = app.layout.stage;
-    assert.equal(app.layout.checkout.x + app.layout.checkout.width / 2, width / 2);
+    const { rotate, checkout } = app.layout;
+    assert.equal((rotate.x + checkout.right) / 2, width / 2);
+    assert.ok(rotate.right < checkout.x && rotate.height >= 44);
     for (const shape of SHAPES) {
       app.select(shape);
       for (let i = 0; i < 120; i++) app.renderer.render(1 / 60, 0);
@@ -675,6 +705,106 @@ test('turning every cargo shape preserves visible drag bounds on portrait screen
     }
   }
   app.game.destroy();
+});
+
+test('the release limit spans the display horizontally only during a supported drag', async () => {
+  const app = await startNativeGame(nativeHost().wx, () => {});
+  try {
+    const finger = center(app.layout.choices[0]);
+    app.touchStart({ changedTouches: [finger] });
+    app.renderer.render(1 / 60, 0);
+    assert.equal(app.stageCanvas.textDraws.includes('可轻放到这里'), false);
+    const target = touch(finger.identifier, app.layout.width / 2, app.layout.stage.bottom - 70);
+    app.touchMove({ changedTouches: [target] });
+    app.renderer.render(1 / 60, 0);
+    assert.ok(app.stageCanvas.textDraws.includes('可轻放到这里'));
+    assert.ok(app.stageCanvas.guideStrokes.some(([[left, y], [right, endY]]) =>
+      left === 0 && right === app.layout.width && y === endY));
+    app.touchEnd({ changedTouches: [target] });
+    app.renderer.render(1 / 60, 0);
+    assert.equal(app.stageCanvas.textDraws.includes('可轻放到这里'), false);
+  } finally {
+    app.game.destroy();
+  }
+});
+
+test('native touches can shift a placed box without drawing another shelf item', async () => {
+  const app = await startNativeGame(nativeHost().wx, () => {});
+  try {
+    app.game.pairs[0] = [SHAPES[0], SHAPES[1]];
+    assert.ok(app.game.drop('square', 147, 470));
+    settle(app);
+    const [box] = app.game.cargo;
+    const offered = app.game.offers;
+    app.renderer.render(1 / 60, 0);
+    const origin = app.renderer.screenPoint(box.body.position.x, box.body.position.y);
+    const destination = app.renderer.screenPoint(220, box.body.position.y);
+    const from = { changedTouches: [touch(1, origin.x, origin.y)] };
+    const to = { changedTouches: [touch(1, destination.x, destination.y)] };
+    app.touchStart(from);
+    app.touchMove(to);
+    assert.equal(app.selected.cargo, box);
+    app.touchEnd(to);
+    settle(app);
+    assert.equal(app.game.placed, 1);
+    assert.equal(app.game.offers, offered);
+    assert.equal(app.game.cargo[0], box);
+    assert.ok(box.body.position.x > 205);
+    assert.equal(app.game.score, 12);
+  } finally {
+    app.game.destroy();
+  }
+});
+
+test('dragging the long-bed divider on the native stage releases its braced load', async () => {
+  const host = nativeHost();
+  host.saves['one-more-career-v1'] = {
+    version: 1, total: 1200, runs: 0, paid: [], preferred: { scene: 'warehouse', vehicle: 'shortbed' },
+  };
+  const app = await startNativeGame(host.wx, () => {});
+  try {
+    assert.ok(app.game.drop('long', 180, 350));
+    settle(app);
+    const [box] = app.game.cargo;
+    const offers = app.game.offers;
+    const { position, bounds } = app.game.divider;
+    assert.ok(Math.abs(box.body.angle) > 0.2);
+    app.renderer.render(1 / 60, 0);
+    const origin = app.renderer.screenPoint(position.x, bounds.min.y + 10);
+    const destination = app.renderer.screenPoint(272, bounds.min.y + 10);
+    const from = { changedTouches: [touch(1, origin.x, origin.y)] };
+    const to = { changedTouches: [touch(1, destination.x, destination.y)] };
+    app.touchStart(from);
+    app.touchMove(to);
+    app.touchEnd(to);
+    settle(app);
+    assert.ok(app.game.divider.position.x > 265);
+    assert.ok(Math.abs(box.body.angle) < 0.05);
+    assert.equal(app.game.placed, 1);
+    assert.equal(app.game.offers, offers);
+  } finally {
+    app.game.destroy();
+  }
+});
+
+test('the native rotate button only turns selected cargo while ready', async () => {
+  const host = nativeHost(),
+    app = await startNativeGame(host.wx, () => {});
+  try {
+    const tap = (point) => {
+      app.touchStart({ changedTouches: [point] });
+      app.touchEnd({ changedTouches: [point] });
+    };
+    assert.equal(app.enabled('rotate'), false);
+    tap(center(app.layout.rotateSolo));
+    assert.equal(app.selected, null);
+    app.select(app.game.offers[0]);
+    tap(center(app.workbenchControls.rotate));
+    assert.equal(app.selected.angle, Math.PI / 2);
+    assert.equal(app.game.placed, 0);
+  } finally {
+    app.game.destroy();
+  }
 });
 
 test('malformed or impossible friend scores do not become challenge data', () => {
@@ -1074,6 +1204,7 @@ test('native star changes use final receipts and do not replay across ranking, u
   function finish({ loseLast = false } = {}) {
     app.restart(2);
     for (const move of setup) {
+      app.game.pairs[app.game.placed] = [SHAPES.find(shape => shape.id === move[0])];
       assert.ok(app.game.drop(...move));
       settle(app);
     }
@@ -1236,20 +1367,39 @@ test('product navigation preserves the playing world on pause and returns each r
   const app = await startNativeGame(host.wx, () => {}, null, installStation);
   const nav = app.station;
   const choose = (label) => {
-    const item = (nav.modal?.actions ?? nav.model().list).find((row) => row.label === label);
+    const model = nav.model();
+    const item = (nav.modal?.actions ?? model.homeActions ?? model.list).find((row) => row.label === label);
     assert.ok(item?.run, label);
     return item.run();
   };
   assert.equal(nav.page, 'home');
-  nav.tab('challenge-hub');
+  assert.deepEqual(nav.model().homeActions.map(({ label }) => label), ['开始搬运', '换车', '更多']);
+  choose('换车');
+  assert.equal(nav.model().list.find(({ label }) => label === '小三轮').run, undefined);
+  choose('宽板车');
+  assert.equal(nav.page, 'home');
+  assert.equal(app.career.snapshot.preferred.vehicle, 'flatbed');
+  choose('更多');
+  choose('其他玩法');
   assert.ok(!nav.model().list.some((row) => row.label === '运输挑战'));
-  choose('纪录与成就');
   nav.back();
-  assert.equal(nav.page, 'challenge-hub');
-  choose('每日搬运单');
-  await choose('开始挑战');
+  choose('历史成绩');
+  assert.deepEqual(nav.model().list.map(({ label }) => label), ['暂无成绩']);
+  nav.back();
+  choose('装货练习');
+  await choose('双点搭桥');
+  assert.equal(app.skill.config.id, 'bridge');
+  nav.returnFromRun();
+  assert.equal(nav.page, 'training');
+  nav.back();
+  await choose('每日搬运单');
   assert.equal(nav.page, 'classic-game');
   const world = app.game;
+  assert.ok(app.game.drop('square', 180, 450));
+  settle(app);
+  app.requestCheckout();
+  assert.equal(nav.modal.kind, 'delivery');
+  choose('继续装货');
   nav.pause();
   choose('退出本局');
   choose('取消');
@@ -1258,17 +1408,47 @@ test('product navigation preserves the playing world on pause and returns each r
   nav.pause();
   choose('退出本局');
   choose('确认');
-  assert.equal(nav.page, 'challenge-hub');
+  assert.equal(nav.page, 'more');
   nav.tab('home');
   await choose('开始搬运');
-  deliverAndFinish(app);
+  app.game.pairs[0] = [SHAPES[1], SHAPES[0]];
+  assert.ok(app.game.drop('flat', 180, 250));
+  settle(app);
+  app.requestCheckout();
+  assert.equal(nav.modal.kind, 'delivery');
+  choose('继续装货');
+  assert.equal(app.game.phase, 'ready');
+  assert.equal(app.career.snapshot.runs, 0);
+  app.requestCheckout();
+  choose('颠簸近路 · 最高 ¥20');
+  assert.equal(app.game.roadProgress, 0);
+  settle(app);
+  assert.equal(app.result.score, 20);
+  assert.equal(app.result.roadBonus, 4);
   app.frame(100);
   assert.equal(nav.page, 'classic-result');
   const paid = app.career.snapshot.paid;
+  const tap = (rect) => {
+    const event = { changedTouches: [center(rect)] };
+    app.touchStart(event);
+    app.touchEnd(event);
+  };
+  const firstSeed = app.game.seed;
+  tap(app.layout.compactResult.share);
+  assert.equal(nav.modal.title, '本局选项');
+  choose('同批货再试');
+  assert.equal(app.game.seed, firstSeed);
+  assert.equal(nav.page, 'classic-game');
+  deliverAndFinish(app);
+  app.frame(150);
+  tap(app.layout.compactResult.restart);
+  assert.notEqual(app.game.seed, firstSeed);
+  assert.equal(app.game.vehicle.id, 'flatbed');
+  assert.equal(app.game.placed, 0);
+  assert.ok(app.career.snapshot.paid.includes(paid.at(-1)));
   nav.returnFromRun();
   app.frame(200);
   assert.equal(nav.page, 'home');
-  assert.deepEqual(app.career.snapshot.paid, paid);
   app.game.destroy();
 });
 

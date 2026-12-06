@@ -1,14 +1,19 @@
-import { rotationHelp, ROTATION_HELP_KEY, emptyPlayfield, isRotationTap } from './interaction.mjs';
+import { rotationHelp, ROTATION_HELP_KEY, emptyPlayfield, grabCargo, grabDivider, isRotationTap } from './interaction.mjs';
 import { createOnboarding, onboardingMessage } from './onboarding.mjs';
 import { describeFreight } from './freight-presentation.mjs';
 import {
   createRiskPresentation,
+  checkoutSubtitle,
   describeCheckout,
+  landingOrderHint,
+  landingOrderLabel,
+  landingPreviewLabel,
   lossDetails,
-  recordDetail,
   summarizeFreight,
 } from './risk-presentation.mjs';
 import { SHAPES } from './physics.mjs';
+import { canStand } from './shapes.mjs';
+import { shapeFitHint } from './shape-fits.mjs';
 import { recordProgress, freshSeed } from './challenge.mjs';
 import { createRenderer, drawChoice, drawVehicle, vehiclePreview } from './art.mjs';
 import { createSound } from './sound.mjs';
@@ -17,8 +22,8 @@ import { resultShareData, shareResult } from './share.mjs';
 import { bridgeContactPoints, createDeparture } from './feedback.mjs';
 import { setupOptions } from './routes.mjs';
 import {
-  createVehicleRecords, garagePreviewGoal, garageStars, masteryCaption, previewVehicle, receiptGoal,
-  shortMasteryTarget, vehicleCards, vehicleMastery,
+  createVehicleRecords, garagePreviewGoal, garageStars, previewVehicle,
+  vehicleCards,
 } from './vehicle-mastery.mjs';
 import { drawMasteryStars } from './vehicle-stars.mjs';
 import { skillCards, startSkill } from './skill-challenges.mjs';
@@ -30,12 +35,11 @@ import { createChallengeCenter } from './challenge-center.mjs';
 import {
   createLoadingGame, createOrderRecords, ORDER_RECORD_KEY, orderReceipt, transportOrders, transportProgress,
 } from './transport-orders.mjs';
-import { loadingProfile } from './loading-freight.mjs';
+import { loadingProfile, packingHint } from './loading-freight.mjs';
 import {
   CAREER_KEY,
   createCareer,
   newRunId,
-  careerGoal,
   availableSetup,
   canUseVehicle,
 } from './career.mjs';
@@ -87,15 +91,13 @@ const career = createCareer({
   write: (value) => localStorage.setItem(CAREER_KEY, JSON.stringify(value)),
 });
 let runId = newRunId(),
-  resultProgress = null,
-  resultGrowth,
-  resultMastery,
-  progressAge = 0;
+  resultProgress = null;
 let game = createLoadingGame(window.Matter, undefined, career.snapshot.preferred),
   selected = null,
   activePointer = null,
   choiceVersion = -1;
 let shownPhase = '',
+  shownBump = -1,
   toastTimer,
   recordTarget = 0,
   recordCelebrated = false,
@@ -152,7 +154,7 @@ function syncOnboarding() {
 const p3 = createP3Runtime({
   storage: {read: key => localStorage.getItem(key), write: (key, value) => localStorage.setItem(key, value)},
   art: p3Art, game: () => game, previewVehicle: () => shopVehicle ?? dispatch?.preview ?? dispatch?.vehicle ?? game.vehicle.id,
-  parentLabel: () => shopVehicle ? '返回车辆详情' : '返回搬运站',
+  parentLabel: () => shopVehicle ? '返回更多' : '返回搬运站',
   openActivities: () => { p3.panel.close(); station.tab('activity-hub'); },
   onClose: () => { surface.close(); shopVehicle = null; syncStation(); },
   onStart: token => {
@@ -178,14 +180,13 @@ const surface = mountP3Panel(p3.panel, p3Art, () => {
   updateAppearance();
   if (dispatch) updateDispatch();
 });
-for (const [id, kind] of [['p3-live-open','live'], ['p3-garage-open','mon'], ['result-rewards','live']]) {
+for (const [id, kind] of [['p3-live-open','live'], ['p3-garage-open','mon']]) {
   const button = $(id);
   button.addEventListener('pointerdown', event => event.stopPropagation());
   button.addEventListener('click', () => {
     cancelDrag();
     releaseButtons();
-    if (id === 'result-rewards') station.tab('activity-hub');
-    else surface.open(kind, button);
+    surface.open(kind, button);
   });
 }
 $('p3-garage-open').hidden = !p3.flags.cosmeticsEnabled;
@@ -210,7 +211,7 @@ function releaseButtons() {
 // Explicit pressed feedback survives captured touch gestures.
 document.addEventListener('pointerdown', (event) => {
   const button = event.target.closest(
-    '.actions button, #restart, #new-run, #share-result, .icon-button',
+    '.actions button, #restart, #new-run, #result-options, #game-pause',
   );
   if (event.pointerType !== 'touch' || !button || button.disabled) return;
   button.classList.add('is-pressed');
@@ -222,8 +223,9 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
 const renderer = createRenderer(
   $('world'),
   () => game,
-  () => selected,
-  { Matter: window.Matter, isHolding: () => activePointer !== null },
+  () => station?.modal?.kind === 'delivery' ? null : selected,
+  { Matter: window.Matter, isHolding: () => activePointer !== null,
+    dividerPreview: () => gestureStart?.divider?.x },
 );
 function readBest() {
   recordTarget = records.best(game.vehicle.id);
@@ -290,18 +292,21 @@ function renderChoices() {
   if (choiceVersion === game.placed) return;
   choiceVersion = game.placed;
   $('choices').replaceChildren();
+  const upright = game.landingOrder?.upright;
   for (const shape of game.offers) {
     const freight = describeFreight(shape);
+    const eligible = upright && canStand(shape);
     const button = document.createElement('button');
     button.className = shape.rare ? 'choice rare' : 'choice';
+    button.classList.toggle('upright-choice', !!eligible);
     button.dataset.shape = shape.id;
     button.setAttribute('aria-pressed', 'false');
-    button.setAttribute('aria-label', freight.accessibleName);
+    button.setAttribute('aria-label', freight.accessibleName + (eligible ? '，可竖装' : ''));
     button.innerHTML = `<canvas aria-hidden="true"></canvas><span class="choice-info" aria-hidden="true"><span class="value"><small>¥</small>${freight.value}</span><span class="freight-meta"><strong class="freight-name"></strong><span class="freight-trait"></span></span></span>`;
-    button.querySelector('.freight-trait').textContent = freight.label;
+    button.querySelector('.freight-trait').textContent = eligible ? '可竖装' : freight.label;
     button.querySelector('.freight-name').textContent = freight.name;
     button.addEventListener('pointerdown', (event) => {
-      if (event.pointerType !== 'touch' || activePointer !== null || game.phase !== 'ready') return;
+      if (event.button !== 0 || activePointer !== null || game.phase !== 'ready') return;
       event.preventDefault();
       sound.unlock();
       activePointer = event.pointerId;
@@ -315,7 +320,7 @@ function renderChoices() {
       select(shape);
       button.setPointerCapture(event.pointerId);
     });
-    // Activation also supports assistive technology; dragging is touch-only.
+    // Keep selection available through keyboard and assistive activation.
     button.addEventListener('click', () => {
       if (activePointer === null && game.phase === 'ready') {
         sound.unlock();
@@ -329,14 +334,14 @@ function renderChoices() {
 
 function updateUI() {
   $('current-car').textContent = game.vehicle.name;
-  const goal = careerGoal(career.snapshot);
-  $('career-goal').hidden = game.placed > 0 || !!selected || !goal.vehicle || !!skill || !!game.transportOrder;
+  if (game.divider) {
+    $('stage').tabIndex = 0;
+    $('stage').setAttribute('aria-label', '装货区。可拖动挡板，也可用左右方向键移动挡板。');
+  } else {
+    $('stage').removeAttribute('tabindex');
+    $('stage').setAttribute('aria-label', '装货区，拖动选好的货物，松手放下');
+  }
   updateOrderHud();
-  $('record').parentElement.hidden = !!skill;
-  $('career-caption').textContent = goal.vehicle
-    ? `${goal.vehicle.name} · 还差 ¥${goal.remaining}`
-    : '';
-  $('career-meter').value = goal.ratio;
   const score = game.score;
   if ($('score').textContent !== String(score)) {
     $('score').textContent = String(score);
@@ -350,33 +355,44 @@ function updateUI() {
   );
   [...$('lives').children].forEach((el, i) => el.classList.toggle('used', i < game.lost));
   const ready = game.phase === 'ready';
+  const order = game.landingOrder;
+  const orderText = order
+    ? [landingOrderLabel(order), landingOrderHint(order)].filter(Boolean).join('。')
+    : game.roadProgress != null ? `发车，${game.route.name}` :
+      shapeFitHint(game, selected) || packingHint(game, selected) || landingPreviewLabel(game.nextLandingSide);
+  if ($('landing-order').textContent !== orderText) $('landing-order').textContent = orderText;
+  const canRotate = ready && selected && !selected.cargo;
+  $('rotate-cargo').disabled = !canRotate || activePointer !== null;
+  $('rotate-cargo').hidden = !canRotate;
   const turn = Math.min(skill?.order ? skill.config.count : Infinity, Math.max(1, game.placed + (ready ? 1 : 0)));
   $('turn').textContent = `第 ${turn} 件`;
   $('turn').setAttribute('aria-label', `第${turn}次选择`);
-  const record = recordProgress(score, recordTarget);
-  $('record').textContent = record.title;
-  $('record-progress').textContent = !goal.vehicle && game.placed === 0 && !selected
-    ? shortMasteryTarget(vehicleMastery(game.vehicle.id, recordTarget))
-    : recordDetail(record, score, recordTarget);
-  $('record-progress').classList.toggle('exceeded', record.exceeded);
+  $('turn').hidden = !skill || !!skill.order;
   document.querySelectorAll('.choice').forEach((b) => (b.disabled = !ready));
   const checkout = describeCheckout(game, activePointer);
+  shownBump = game.nextBump;
   const button = $('checkout');
   button.disabled = checkout.disabled;
+  button.hidden = checkout.disabled && (!ready || !game.placed);
   button.firstElementChild.textContent = checkout.label;
   button.lastElementChild.textContent = checkout.amount ? `· ${checkout.amount}` : '';
   button.lastElementChild.hidden = !checkout.amount;
   button.setAttribute(
     'aria-label',
-    checkout.amount ? `收工，当前本车运费 ${checkout.amount}` : checkout.label,
+    checkout.amount ? `${checkout.label}，当前本车运费 ${checkout.amount}` : checkout.label,
   );
-  $('checkout').dataset.waiting = String(!ready);
+  $('checkout').dataset.waiting = String(!ready && !game.canBrake);
+  button.dataset.driving = String(game.deliveryRun);
+  const status = $('workbench-status');
+  status.hidden = !$('rotate-cargo').hidden || !button.hidden;
+  const statusText = ready ? '拖动货物上车' : checkout.label;
+  if (status.textContent !== statusText) status.textContent = statusText;
   updateSkillHud();
   syncOnboarding();
 }
 
 function updateDrag(event) {
-  if (event.pointerId !== activePointer || !selected || !gestureStart) return;
+  if (event.pointerId !== activePointer || !gestureStart) return;
   if (Math.hypot(event.clientX - gestureStart.x, event.clientY - gestureStart.y) > 7)
     gestureStart.moved = true;
   const rect = $('stage').getBoundingClientRect();
@@ -386,6 +402,19 @@ function updateDrag(event) {
     event.clientX >= rect.left &&
     event.clientX <= rect.right;
   if (!inside || !gestureStart.moved) return;
+  if (gestureStart.divider) {
+    const point = renderer.worldPoint(event.clientX, event.clientY);
+    gestureStart.divider.x = game.dividerLimit(point.x + gestureStart.divider.offset);
+    return;
+  }
+  if (gestureStart.grabbed && selected !== gestureStart.grabbed) {
+    selected = gestureStart.grabbed;
+    for (const button of document.querySelectorAll('.choice.selected')) {
+      button.classList.remove('selected');
+      button.setAttribute('aria-pressed', 'false');
+    }
+  }
+  if (!selected) return;
   gestureStart.point = {
     pointerId: event.pointerId,
     clientX: event.clientX,
@@ -398,11 +427,13 @@ function updateDrag(event) {
 }
 
 $('stage').addEventListener('pointerdown', (event) => {
-  if (event.pointerType !== 'touch' || activePointer !== null || game.phase !== 'ready') return;
+  if (event.button !== 0 || activePointer !== null || game.phase !== 'ready') return;
   event.preventDefault();
   sound.unlock();
-  if (!selected) {
-    toast('先选下面的一个箱子');
+  const divider = grabDivider(game, renderer, event.clientX, event.clientY);
+  const grabbed = divider ? null : grabCargo(game, renderer, event.clientX, event.clientY);
+  if (!selected && !grabbed && !divider) {
+    toast('先选下面的一件货');
     return;
   }
   activePointer = event.pointerId;
@@ -410,10 +441,12 @@ $('stage').addEventListener('pointerdown', (event) => {
     x: event.clientX,
     y: event.clientY,
     fromCard: false,
+    grabbed,
+    divider,
     moved: false,
     started: performance.now() / 1000,
     blank:
-      event.clientY > $('stage').getBoundingClientRect().top + 65 &&
+      !grabbed && !divider && event.clientY > $('stage').getBoundingClientRect().top + 65 &&
       emptyPlayfield(
         window.Matter,
         game,
@@ -423,6 +456,11 @@ $('stage').addEventListener('pointerdown', (event) => {
   };
   $('stage').setPointerCapture(event.pointerId);
   updateUI();
+});
+$('stage').addEventListener('keydown', event => {
+  if (!game.divider || activePointer !== null || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  if (game.shiftDivider(game.divider.position.x + (event.key === 'ArrowLeft' ? -12 : 12))) updateUI();
+  event.preventDefault();
 });
 document.addEventListener(
   'pointermove',
@@ -443,31 +481,42 @@ document.addEventListener('pointerup', (event) => {
     event.clientY >= rect.top &&
     event.clientY <= rect.bottom;
   updateDrag(event);
+  const divider = gestureStart.divider;
   const shouldDrop = selected && inside && gestureStart.moved;
   const turn = inside && isRotationTap(gestureStart, performance.now() / 1000);
   activePointer = null;
   gestureStart = null;
+  if (divider) {
+    if (inside) game.shiftDivider(divider.x);
+    updateUI();
+    return;
+  }
   if (turn) {
     rotate();
     renderer.effect({ type: 'turn', ...renderer.worldPoint(event.clientX, event.clientY) });
   }
   if (shouldDrop) {
-    const { shape, x, y, angle } = selected;
-    if (skill ? skill.release(selected) : game.drop(shape.id, x, y, angle)) {
+    const { cargo, shape, x, y, angle } = selected;
+    const dropped = cargo ? game.moveCargo(cargo, x, y, angle) :
+      skill ? skill.release(selected) : game.drop(shape.id, x, y, angle);
+    if (dropped) {
       selected = null;
       document.querySelectorAll('.choice').forEach((b) => b.classList.remove('selected'));
     } else {
-      selected.dragging = false;
+      if (cargo) selected = null;
+      else selected.dragging = false;
       toast('这里太挤了，往上挪一点', true);
     }
-  } else if (selected) selected.dragging = false;
+  } else if (selected?.cargo) selected = null;
+  else if (selected) selected.dragging = false;
   updateUI();
 });
 function cancelDrag(event) {
   if (event && event.pointerId !== activePointer) return;
   activePointer = null;
   gestureStart = null;
-  if (selected) selected.dragging = false;
+  if (selected?.cargo) selected = null;
+  else if (selected) selected.dragging = false;
   updateUI();
 }
 document.addEventListener('pointercancel', cancelDrag);
@@ -485,13 +534,10 @@ function rotate() {
   selected.rotationHint = false;
   sound.play('rotate');
 }
-$('sound').addEventListener('click', () => {
-  const on = sound.toggle();
-  $('sound').setAttribute('aria-pressed', String(on));
-  $('sound').setAttribute('aria-label', on ? '关闭声音' : '打开声音');
-});
-$('checkout').addEventListener('click', () => {
-  if (game.checkout()) {
+$('rotate-cargo').addEventListener('click', rotate);
+function sendCargo(route) {
+  if (game.checkout(route)) {
+    if (game.driving) sound.play('departure');
     if (!skill) onboarding.interact();
     risk.clear();
     renderer.clearWobble();
@@ -499,6 +545,15 @@ $('checkout').addEventListener('click', () => {
     cancelDrag();
     updateUI();
   }
+}
+$('checkout').addEventListener('click', () => {
+  if (game.driving && game.phase === 'closing') {
+    if (game.brake()) sound.play('stable');
+    updateUI();
+    return;
+  }
+  if (game.deliveryRun && game.cargo.length) station.chooseDelivery(game, sendCargo);
+  else sendCargo();
 });
 
 function showResult() {
@@ -509,66 +564,43 @@ function showResult() {
   if (resultProgress || game.phase !== 'finished') return;
   const freight = summarizeFreight(game);
   resultProgress = career.credit(runId, freight.score);
-  progressAge = 0;
-  resultMastery = records.finish(game.vehicle.id, freight.score);
+  const resultMastery = records.finish(game.vehicle.id, freight.score);
   const newBest = resultMastery.best > resultMastery.previousBest;
-  $('result-title').textContent = game.finishReason === 'loss' ? '这车先到这里' : '今天就到这儿';
-  $('result-subtitle').textContent =
-    game.finishReason === 'loss'
-      ? `掉了 ${game.lost} 件，留下的货照样结算。`
-      : '知道什么时候收工，也是本事。';
-  $('result-stamp').textContent = newBest
-    ? '个人新纪录'
-    : game.finishReason === 'loss'
-      ? '下车慢一点'
-      : '稳稳到手';
-  $('result-score').textContent = String(game.score);
-  $('result-cargo').textContent = `${game.cargo.length} 件 / 已尝试 ${game.placed} 件`;
+  $('result-title').textContent = game.finishReason === 'loss' ? '这车先到这里' : game.driving ? '货到站了' : '今天就到这儿';
+  $('result-subtitle').textContent = checkoutSubtitle({
+    reason: game.finishReason, lost: freight.lost, landingBonus: game.landingBonus, fitBonus: game.fitBonus,
+    deliveryRun: game.deliveryRun, driving: game.driving, roadLost: game.roadLost,
+    roadBonus: game.roadBonus, routeName: game.route?.name, brakedBump: game.brakedBump,
+  });
+  $('result-score').textContent = String(freight.score);
+  $('result-cargo').textContent = `${game.cargo.length} 件`;
+  $('result-loss-row').hidden = !freight.lost;
   $('result-loss').textContent = `掉落 ${freight.lost} 件`;
   $('result-loss-detail').textContent = lossDetails(freight);
-  $('result-record').textContent = `¥${resultProgress.after.total}`;
   const order = orderReceipt(transportProgress(game, window.Matter), orderRecords);
-  const earnedGoals = p3.settle(runId, null, null, order?.completed);
+  p3.settle(runId, null, null, order?.completed);
   const objective = order ?? p3.live.challengeResult(p3.challenge, game);
-  $('result-rewards').hidden = !!objective || !earnedGoals.length;
-  $('result-rewards').textContent = '查看本局奖励 · ' + earnedGoals.length + ' 项';
   $('result-order').hidden = !objective;
   $('result-order').textContent = objective?.text ?? '';
   $('result-order').classList.toggle('complete', !!objective?.completed);
-  const stars = garageStars(vehicleCards(resultProgress.after, records.best));
-  resultGrowth = receiptGoal(resultProgress, resultMastery, stars);
-  $('result-message').parentElement.classList.toggle('unlock-first', !!resultProgress.newVehicle);
-  $('result-mastery').classList.toggle('new-stars', resultMastery.newStars > 0);
-  $('result-mastery-caption').textContent = masteryCaption(resultMastery);
-  $('result-mastery').setAttribute('aria-label', `${resultMastery.stars}/3 星，${masteryCaption(resultMastery)}`);
-  paintStars($('result-mastery').querySelector('canvas'), 22, resultMastery.stars);
-  $('result-growth-detail').textContent = resultGrowth.detail;
-  $('result-meter').hidden = resultGrowth.ratio === null;
-  $('result-meter').setAttribute('aria-label', resultGrowth.meterName || '');
+  const message = [resultProgress.newVehicle && '解锁' + resultProgress.newVehicle.name,
+    newBest && '个人新纪录'].filter(Boolean).join(' · ');
+  $('result-message').textContent = message;
+  $('result-message').hidden = !message;
+  $('restart').textContent = game.transportOrder || p3.challenge ? '同批货再试' : '再装一车';
   $('new-run').textContent = '返回' + station.parentLabel;
-  updateReceiptProgress(0);
+  $('result-save').hidden = career.saved && resultMastery.saved;
   resultShare = resultShareData({ score: game.score, delivered: game.cargo.length });
   resetShareFeedback();
   clearTimeout(toastTimer);
   $('toast').classList.remove('visible');
-  if (departure.start(game.finishReason, game.cargo.length, renderer.reducedMotion))
+  if (!game.driving && departure.start(game.finishReason, game.cargo.length, renderer.reducedMotion))
     sound.play('departure');
   else revealResult();
 }
-function updateReceiptProgress(dt) {
-  if (!resultProgress) return;
-  progressAge += dt;
-  const t = 1 - Math.pow(1 - Math.min(1, progressAge / 0.7), 3);
-  const { title, pendingTitle, before, ratio } = resultGrowth;
-  const message = career.saved ? title : pendingTitle || title;
-  if ($('result-message').textContent !== message) $('result-message').textContent = message;
-  if (ratio !== null && t < 1) $('result-meter').value = before + (ratio - before) * t;
-  else if (ratio !== null && $('result-meter').value !== ratio) $('result-meter').value = ratio;
-  $('result-save').hidden = career.saved && resultMastery.saved;
-}
 function revealResult() {
-  station.phase('classic-result');
   $('result').hidden = false;
+  station.phase('classic-result');
   $('restart').focus({ preventScroll: true });
   sound.play('finished');
 }
@@ -584,7 +616,6 @@ function restart(
   options = availableSetup(career.snapshot, options);
   runId = newRunId();
   resultProgress = null;
-  progressAge = 0;
   releaseButtons();
   sound.unlock();
   game.destroy();
@@ -622,7 +653,13 @@ function restart(
   renderChoices();
   updateUI();
 }
-$('restart').addEventListener('click', () => restart());
+$('restart').addEventListener('click', () => {
+  if (game.transportOrder || p3.challenge) restart();
+  else restart(freshSeed(game.seed));
+});
+$('result-options').addEventListener('click', () =>
+  station.resultOptions(game.transportOrder || p3.challenge ? null : () => restart(), shareCurrentResult),
+);
 $('new-run').addEventListener('click', () => station.returnFromRun());
 $('dispatch-open').addEventListener('pointerdown', (event) => event.stopPropagation());
 $('dispatch-open').addEventListener('click', openDispatch);
@@ -986,11 +1023,10 @@ function resetShareFeedback() {
   $('share-copy').hidden = true;
   $('share-copy').value = '';
 }
-$('share-result').addEventListener('click', async () => {
+async function shareCurrentResult() {
   if (sharing || !resultShare || $('result').hidden) return;
   const currentResult = resultShare;
   sharing = true;
-  $('share-result').disabled = true;
   resetShareFeedback();
   try {
     const outcome = await shareResult(currentResult, $('share-copy'));
@@ -999,14 +1035,13 @@ $('share-result').addEventListener('click', async () => {
       $('share-status').textContent =
         outcome === 'copied' ? '战绩已复制，可以发给好友。' : '长按下方文案，复制给好友。';
       $('share-status').hidden = false;
-      if (outcome === 'copied') $('share-result').focus({ preventScroll: true });
+      if (outcome === 'copied') $('result-options').focus({ preventScroll: true });
       else $('share-copy').scrollIntoView({ block: 'nearest' });
     }
   } finally {
     sharing = false;
-    $('share-result').disabled = false;
   }
-});
+}
 
 function handleEvents() {
   const events = game.drainEvents();
@@ -1026,16 +1061,16 @@ function handleEvents() {
       sound.play('impact', event.speed, event.heavy);
       if (event.speed > 4) navigator.vibrate?.(event.heavy ? 13 : 7);
     }
-    if (event.type === 'drop') {
+    if (event.type === 'drop' || event.type === 'move') {
       incomeAnimation?.cancel();
       sound.play('drop');
     }
     if (event.type === 'stable') {
       if (event.earned > 0) {
         newIncome = true;
-        sound.play(event.closeCall ? 'rescue' : 'stable');
+        sound.play(event.closeCall || event.landing || event.fit ? 'rescue' : 'stable');
         sound.play('cash');
-        if (event.closeCall) navigator.vibrate?.(7);
+        if (event.closeCall || event.landing || event.fit) navigator.vibrate?.(7);
       }
       if (!skill && !recordCelebrated && recordProgress(game.score, recordTarget).exceeded) {
         recordCelebrated = true;
@@ -1087,14 +1122,13 @@ function animate(now) {
     onboarding.advance(dt);
     risk.advance(dt);
     if (departure.advance(dt)) revealResult();
-    if (resultProgress && !$('result').hidden) updateReceiptProgress(dt);
     accumulator += dt * 1000;
     while (accumulator >= STEP) {
       game.step(STEP);
       accumulator -= STEP;
     }
     handleEvents();
-    if (shownPhase !== game.phase) {
+    if (shownPhase !== game.phase || shownBump !== game.nextBump) {
       shownPhase = game.phase;
       updateUI();
     }
@@ -1204,26 +1238,38 @@ station = createStation({
     $('station-screen').inert = true;
   },
 });
-const stationView = createStationView(station, p3Art, p3.mon, sound);
+const stationView = createStationView(station, p3Art, p3.mon);
 stationSurface = mountP3Panel(stationView, p3Art, undefined, 'station-screen');
 function syncStation() {
   if (!stationSurface) return;
   const active = station.active;
+  const screen = $('station-screen');
+  const opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : undefined;
   $('app').dataset.page = station.page;
-  $('station-screen').inert = p3.panel.active;
+  screen.inert = p3.panel.active;
+  screen.setAttribute('aria-label', station.modal?.title ?? '搬运站');
+  if (station.modal) {
+    screen.setAttribute('role', 'dialog');
+    screen.setAttribute('aria-modal', 'true');
+    if (station.modal.body) screen.setAttribute('aria-description', station.modal.body);
+    else screen.removeAttribute('aria-description');
+  } else {
+    for (const attribute of ['role', 'aria-modal', 'aria-description']) screen.removeAttribute(attribute);
+  }
   ride?.paused(active);
+  for (const el of $('app').children) {
+    if (!['station-screen', 'p3-screen', 'loading', 'load-error', 'rotate-phone'].includes(el.id))
+      el.inert = active || (station.page === 'classic-result' && el.id !== 'result' && !$('result').hidden);
+  }
   if (active) {
     cancelDrag();
     releaseButtons();
+    if (station.modal?.kind === 'delivery') renderer.render(0, performance.now() / 1000);
     accumulator = 0;
     lastTime = 0;
-    if ($('station-screen').hidden) stationSurface.open();
+    if (screen.hidden) stationSurface.open(undefined, opener);
     else stationSurface.draw();
   } else stationSurface.close();
-  for (const el of $('app').children) {
-    if (!['station-screen', 'p3-screen', 'loading', 'load-error', 'rotate-phone'].includes(el.id))
-      el.inert = active;
-  }
 }
 $('game-pause').onpointerdown = (e) => e.stopPropagation();
 $('game-pause').onclick = () => station.pause();

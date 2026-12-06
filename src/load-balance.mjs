@@ -1,5 +1,4 @@
-import { DECK_Y } from './physics.mjs';
-import { partsOf } from './shapes.mjs';
+import { parcelParts } from './shapes.mjs';
 
 const MAX_TILT = (8 * Math.PI) / 180;
 const BASE_MASS = 1.2;
@@ -20,8 +19,8 @@ export function loadMoment(game, Query, cargo = game.cargo) {
   const loaded = new Set();
   const parents = new Map();
   for (const parcel of cargo) {
-    touching.set(parcel.body, []);
-    for (const part of partsOf(parcel.body)) parents.set(part, parcel.body);
+    touching.set(parcel, []);
+    for (const part of parcelParts(parcel)) parents.set(part, parcel);
   }
   const parts = [...parents.keys()];
   for (const support of game.supports) {
@@ -33,10 +32,9 @@ export function loadMoment(game, Query, cargo = game.cargo) {
     }
   }
   for (const pair of game.engine.pairs.list) {
-    const a = pair.bodyA.parent,
-      b = pair.bodyB.parent;
-    if (pair.isActive || (a.isSleeping && b.isSleeping)) {
-      if (touching.has(a) && touching.has(b)) {
+    const a = parents.get(pair.bodyA), b = parents.get(pair.bodyB);
+    if (pair.isActive || (pair.bodyA.parent.isSleeping && pair.bodyB.parent.isSleeping)) {
+      if (a && b && a !== b) {
         touching.get(a).push(b);
         touching.get(b).push(a);
       }
@@ -48,10 +46,12 @@ export function loadMoment(game, Query, cargo = game.cargo) {
   let moment = 0;
   const { min, max } = game.deck.bounds;
   const center = (max.x + min.x) / 2;
-  for (const body of loaded) {
-    for (const neighbor of touching.get(body)) loaded.add(neighbor);
-    mass += body.mass;
-    moment += body.mass * (body.position.x - center);
+  for (const parcel of loaded) {
+    for (const neighbor of touching.get(parcel)) loaded.add(neighbor);
+    for (const body of parcel.soft?.nodes ?? [parcel.body]) {
+      mass += body.mass;
+      moment += body.mass * (body.position.x - center);
+    }
   }
   return moment / ((mass * (max.x - min.x)) / 2);
 }

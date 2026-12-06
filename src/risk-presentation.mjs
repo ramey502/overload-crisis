@@ -1,6 +1,33 @@
+import { parcelFreight } from './shapes.mjs';
+
 export function describeLoss(parcel) {
-  const value = parcel.shape.value;
+  const value = parcelFreight(parcel);
   return parcel.secured ? { deducted: value, unearned: 0 } : { deducted: 0, unearned: value };
+}
+
+export function landingOrderLabel(order) {
+  const side = order.side < 0 ? '左' : '右';
+  const goal = order.upright ? `竖装 · ${side}侧绿区立稳 +¥${order.prize}` : `落稳在${side}侧绿区 +¥${order.prize}`;
+  return order.streak ? `${goal} · 连中 ${order.streak} 次` : goal;
+}
+
+export function landingOrderHint(order) {
+  return order.nextUpright ? `下一单在${order.side < 0 ? '右' : '左'}侧竖装` : '';
+}
+
+export function landingPreviewLabel(side) {
+  return side ? `下一单在${side < 0 ? '左' : '右'}侧，先留好支撑` : '';
+}
+
+export function checkoutSubtitle({ reason, lost, landingBonus, fitBonus, deliveryRun, driving, roadLost, roadBonus, routeName, brakedBump = -1 }) {
+  const bonuses = [fitBonus > 0 ? `${deliveryRun ? '填缝奖' : '拼装奖'} ¥${fitBonus}` : '', landingBonus > 0 ? `落点奖 ¥${landingBonus}` : '']
+    .filter(Boolean).join(' · ');
+  if (driving && routeName) return [brakedBump >= 0 ? `第${brakedBump + 1}坎刹车` : routeName, roadLost ? `途中掉落 ${roadLost} 件` : '稳稳送达',
+    roadBonus > 0 ? `近路奖 ¥${roadBonus}` : '', bonuses].filter(Boolean).join(' · ');
+  if (driving && roadLost > 0) return `过坎掉落 ${roadLost} 件${bonuses ? ` · 实收含${bonuses}` : ''}`;
+  if (bonuses) return `${reason === 'loss' ? `掉落 ${lost} 件 · ` : ''}实收含${bonuses}`;
+  if (driving) return '过坎稳稳送达';
+  return reason === 'loss' ? `掉了 ${lost} 件，留下的货照样结算。` : '知道什么时候收工，也是本事。';
 }
 
 export function summarizeFreight(game) {
@@ -20,9 +47,12 @@ export function lossDetails({ deducted, unearned }) {
     .join(' · ');
 }
 
-export function describeCheckout({ phase, placed, score }, activePointer = null) {
+export function describeCheckout({ phase, placed, score, deliveryRun, roadProgress, route, canBrake, nextBump, brakedBump }, activePointer = null) {
   const ready = phase === 'ready';
-  const label = { settling: '稳一稳…', closing: '清点中', finished: '已收工' }[phase] ?? '收工';
+  if (canBrake) return { label: `第${nextBump + 1}坎刹车`, amount: '', disabled: false };
+  const action = deliveryRun ? '发车' : '收工';
+  const label = roadProgress != null ? (route?.bumps ? (brakedBump >= 0 ? '刹车已用' : '过坎中') : '平路行驶中') :
+    { settling: '稳一稳…', closing: '清点中', finished: '已收工' }[phase] ?? action;
   const amount = ready && placed > 0 ? `¥${score}` : '';
   return {
     label,
@@ -31,8 +61,8 @@ export function describeCheckout({ phase, placed, score }, activePointer = null)
   };
 }
 
-export function recordDetail(progress, score, target) {
-  return progress.exceeded ? `当前超 ¥${score - target} · 可以收工` : progress.detail;
+export function recordDetail(progress, score, target, deliveryRun = false) {
+  return progress.exceeded ? `当前超 ¥${score - target} · 可以${deliveryRun ? '发车' : '收工'}` : progress.detail;
 }
 
 export function createRiskPresentation() {
@@ -80,7 +110,7 @@ export function createRiskPresentation() {
       if (notice && (remaining -= dt) <= 0) notice = null;
     },
     observe(event, guided = false) {
-      if (event.type === 'drop') newRound();
+      if (event.type === 'drop' || event.type === 'move') newRound();
       if (event.type === 'wobble' && count === 0 && !settled) show('wobble', ['货物在晃动'], 0.64);
       if (event.type === 'lost') {
         if (seenLosses.has(event.parcel.id)) return false;
@@ -100,7 +130,19 @@ export function createRiskPresentation() {
           if (count > 0) showLosses();
           else if (!guided) {
             const lead = event.closeCall ? '险险稳住！ ' : event.bridge ? '搭住了！ ' : '';
-            show('income', [`${lead}+¥${event.earned}`], 1.08);
+            const landing = event.landing;
+            if (event.fit) {
+              const title = { join: '门挡拼成平台', lock: '茶罐卡稳', reel: '线轴卡稳', tuck: '麻袋填进缝里' }[event.fit.kind];
+              const extra = landing ? ` · 落点奖 ¥${landing.prize}` : '';
+              const prize = event.fit.kind === 'tuck' ? '填缝奖' : '拼装奖';
+              show('income', [`${title}！ +¥${event.earned}`, `${prize} ¥${event.fit.prize}${extra}`], 1.7);
+            } else if (landing) {
+              const title = landing.upright ? '竖装成功' : '落点命中';
+              show('income', [`${title}！ +¥${event.earned}`, `含落点奖 ¥${landing.prize} · 连中 ${landing.streak} 次`], 1.45);
+            } else if (event.missedLanding) {
+              const detail = event.missedLanding === 'orientation' ? '货物没立住' : '偏出绿区';
+              show('income', [`落稳 +¥${event.earned}`, `${detail} · 本单无奖金`], 1.45);
+            } else show('income', [`${lead}+¥${event.earned}`], 1.08);
           }
         }
       }

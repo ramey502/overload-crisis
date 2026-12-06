@@ -17,7 +17,7 @@ function settle(game) {
 }
 
 test('actual loaded mass creates a directional moment and a counterweight eases it', () => {
-  const game = createLoadingGame(Matter, 0, { vehicle: 'trolley' });
+  const game = createLoadingGame(Matter, 0, { vehicle: 'trolley', supplyVersion: 2 });
   assert.ok(game.drop('square', 250, 350));
   assert.equal(loadMoment(game, Matter.Query), 0, 'airborne cargo is not yet supported');
   settle(game);
@@ -36,7 +36,7 @@ test('actual loaded mass creates a directional moment and a counterweight eases 
 
 test('same weight and offset gives a smaller moment on a wider deck; paths respect body mass', () => {
   const moments = ['trolley', 'flatbed'].map((vehicle) => {
-    const game = createLoadingGame(Matter, 0, { vehicle });
+    const game = createLoadingGame(Matter, 0, { vehicle, supplyVersion: 2 });
     assert.ok(game.drop('square', 228, 350));
     settle(game);
     const parcel = game.cargo[0];

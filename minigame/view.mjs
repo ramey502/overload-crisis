@@ -1,14 +1,15 @@
 import { renderChallengeCenter } from './challenge-view.mjs';
 import { arrival } from '../src/interaction.mjs';
-import { drawChoiceInRect, drawParcel, drawVehicle, vehiclePreview } from '../src/art.mjs';
-import { parcelPose } from '../src/shapes.mjs';
+import { drawChoiceInRect, drawParcel, drawSack, drawVehicle, vehiclePreview } from '../src/art.mjs';
+import { canStand, parcelBounds, parcelPose } from '../src/shapes.mjs';
+import { sackOutline } from '../src/soft-freight.mjs';
 import { DECK_Y } from '../src/physics.mjs';
 import { recordProgress } from '../src/challenge.mjs';
 import { roundBox, text, contain, sliced, button } from './draw.mjs';
 import { careerGoal } from '../src/career.mjs';
 import { drawCheckoutCue } from '../src/onboarding-art.mjs';
 import { describeFreight } from '../src/freight-presentation.mjs';
-import { describeCheckout, lossDetails, recordDetail } from '../src/risk-presentation.mjs';
+import { checkoutSubtitle, describeCheckout, lossDetails, recordDetail } from '../src/risk-presentation.mjs';
 import { masteryCaption, shortMasteryTarget, vehicleMastery } from '../src/vehicle-mastery.mjs';
 import { drawMasteryStars } from '../src/vehicle-stars.mjs';
 import { drawSkillIllustration } from '../src/skill-art.mjs';
@@ -82,14 +83,15 @@ export function createView(platform, art) {
     text(ctx, `¥${value}`, 0, 0, small ? 17 : 19, '#4b2025', 'center');
     ctx.restore();
   }
-  function freightInfo(freight, r, small) {
+  function freightInfo(freight, r, small, upright = false) {
     const midY = r.y + r.height / 2;
     const traitWidth = r.width - 48;
     price(freight.value, r.x + 22, midY, small);
     roundBox(ctx, r.x + 48, midY - 11, traitWidth, 22, 5, '#fff3d4', '#ab754b', 1);
     const center = r.x + 48 + traitWidth / 2;
     text(ctx, freight.name, center, midY - 5, small ? 10 : 11, '#553028', 'center', false, traitWidth - 5);
-    text(ctx, freight.label, center, midY + 6, 10, '#795636', 'center', false, traitWidth - 5);
+    text(ctx, upright ? '可竖装' : freight.label, center, midY + 6, 10,
+      upright ? '#276347' : '#795636', 'center', false, traitWidth - 5);
   }
   function soundIcon(r, on, pressed) {
     ctx.save();
@@ -131,7 +133,8 @@ export function createView(platform, art) {
   }
   function receipt(app) {
     const l = app.layout,
-      r = l.receipt,
+      controls = app.station ? l.compactResult : l,
+      r = controls.receipt,
       s = r.height / 516,
       rx = r.x + 26,
       rr = r.right - 26,
@@ -145,6 +148,25 @@ export function createView(platform, art) {
     roundBox(ctx, r.x, r.y, r.width, r.height, 24, fill, '#65302c', 3);
     roundBox(ctx, r.x + 5, r.y + 5, r.width - 10, r.height - 10, 19, null, '#fff9e3', 3);
     contain(ctx, art.coin, { x: r.right - 90, y: r.y - 33, width: 72, height: 72 });
+    if (app.station) {
+      const main = controls.restart;
+      const at = (fraction) => r.y + (main.y - r.y) * fraction;
+      text(ctx, g.reason === 'loss' ? '这车先到这里' : '完成搬运', rx, at(0.16), 24, '#4b2025');
+      text(ctx, checkoutSubtitle(g), rx, at(0.3), 11, '#906748', 'left', false, rr - rx);
+      roundBox(ctx, rx, at(0.4), rr - rx, (main.y - r.y) * 0.29, 10, '#f8e3b6');
+      text(ctx, '本车实收', rx + 11, at(0.54), 12, '#4b2025');
+      text(ctx, `¥${g.score}`, rr - 11, at(0.54), 36, '#c14d24', 'right', false, rr - rx - 84);
+      text(ctx, `送达 ${g.delivered} 件` + (g.lost ? ` · 掉落 ${g.lost} 件` : ''), rx, at(0.76), 12, '#63402f');
+      const objective = g.order ?? g.liveObjective;
+      const message = !app.career.saved || !g.mastery.saved ? '进度暂存本次游戏' :
+        [g.progress.newVehicle && '解锁' + g.progress.newVehicle.name,
+          objective?.text ?? (g.newBest ? '个人新纪录' : '')].filter(Boolean).join(' · ');
+      if (message) text(ctx, message, rx, at(0.89), 11, '#805239', 'left', false, rr - rx);
+      button(ctx, art.primary, main, app.nextLoadAvailable ? '再装一车' : '同批货再试', app.isPressed('restart'), false);
+      button(ctx, art.plaque, controls.newRun, '返回' + app.station.parentLabel, app.isPressed('newRun'), false, false);
+      button(ctx, art.plaque, controls.share, '本局选项', app.isPressed('share'), false, false);
+      return;
+    }
     const y = (n) => r.y + n * s;
     text(ctx, g.routeLabel || '搬运站 · 今日战绩', rx, y(30), 10, '#96704e');
     ctx.save();
@@ -163,7 +185,7 @@ export function createView(platform, art) {
     ctx.restore();
     text(
       ctx,
-      g.reason === 'loss' ? '这车先到这里' : '今天就到这儿',
+      g.reason === 'loss' ? '这车先到这里' : g.driving ? '货到站了' : '今天就到这儿',
       rx,
       y(103),
       l.short ? 23 : 26,
@@ -171,13 +193,14 @@ export function createView(platform, art) {
     );
     text(
       ctx,
-      g.reason === 'loss'
-        ? `掉了 ${g.lost} 件，留下的货照样结算。`
-        : '知道什么时候收工，也是本事。',
+      checkoutSubtitle(g),
       rx,
       y(136),
       10.5,
       '#906748',
+      'left',
+      false,
+      rr - rx,
     );
     ctx.strokeStyle = '#d9b785';
     ctx.lineWidth = 2;
@@ -236,17 +259,17 @@ export function createView(platform, art) {
     }
     if (!app.career.saved || !mastery.saved)
       text(ctx, '进度暂存本次游戏', l.width / 2, l.restart.y - 8, 8, '#b54b27', 'center');
-    button(ctx, art.primary, l.restart, '这车重试', app.isPressed('restart'), false);
+    button(ctx, art.primary, l.restart, '同批货再试', app.isPressed('restart'), false);
     button(
       ctx,
       art.plaque,
       l.newRun,
-      app.station ? '返回' + app.station.parentLabel : g.progress.newVehicle ? '试试新车' : '换车接活',
+      g.progress.newVehicle ? '试试新车' : '换车接活',
       app.isPressed('newRun'),
       false,
       false,
     );
-    button(ctx, art.plaque, l.share, '喊好友挑战', app.isPressed('share'), false, false);
+    button(ctx, art.plaque, l.share, '分享成绩', app.isPressed('share'), false, false);
   }
   function dispatch(app) {
     const l = app.layout,
@@ -494,11 +517,13 @@ export function createView(platform, art) {
       l.earnings.width - 37,
     );
     ctx.restore();
-    soundIcon(l.sound, app.sound.enabled, app.isPressed('sound'));
+    if (!app.station) soundIcon(l.sound, app.sound.enabled, app.isPressed('sound'));
+    if (app.station && !app.skill && !app.result)
+      button(ctx, art.plaque, l.pause, '暂停', app.isPressed('pause'), false, false);
     text(
       ctx,
       `已装 ${app.game.cargo.filter((p) => p.secured).length} 件`,
-      l.sound.right + 7,
+      app.station ? l.sound.x : l.sound.right + 7,
       l.sound.y + 19,
       11,
       '#fff9dd',
@@ -512,8 +537,6 @@ export function createView(platform, art) {
       if (i < app.game.lost) text(ctx, '×', x + 14.5, y + 11, 26, '#f4483f', 'center', 1.6);
     }
     text(ctx, `掉落 ${app.game.lost}/3`, l.lives.right, l.lives.y + 31, 12, '#fff9e1', 'right', 1.4);
-    const record = recordProgress(score, app.recordTarget);
-    const goal = careerGoal(app.career.snapshot);
     if (!app.station && !app.skill && app.game.placed === 0)
       button(
         ctx,
@@ -528,19 +551,19 @@ export function createView(platform, art) {
       button(ctx, art.plaque, l.challengeOpen, '搬运挑战', app.isPressed('center:open'), false, false);
     if (!app.station && app.p3.flags.liveOpsEnabled && !app.skill && !app.game.placed)
       button(ctx, art.plaque, l.p3Live, '活动中心', app.isPressed('p3Live'), false, false);
-    if (app.station && !app.skill && !app.result) {
-      button(ctx, art.plaque, l.dispatchOpen, '暂停', app.isPressed('pause'), false, false);
-      text(ctx,app.game.vehicle.name,l.dispatchOpen.right+5,l.dispatchOpen.y+18,12,'#fff5d8','left',2);
-    }
+    if (app.station && !app.skill && !app.result)
+      text(ctx, app.game.vehicle.name, l.pause.right + 7, l.pause.y + l.pause.height / 2, 12, '#fff5d8', 'left', 2);
     if (app.skill) renderSkillHud(app);
-    else {
-      const recordY = l.stage.y + (app.game.placed === 0 ? 53 : 13);
+    else if (!app.station) {
+      const record = recordProgress(score, app.recordTarget);
+      const goal = careerGoal(app.career.snapshot);
+      const recordY = l.stage.y + (app.game.placed ? 13 : 53);
       text(ctx, record.title, l.stage.right - 6, recordY, 9, '#fff8de', 'right', 1);
       text(
         ctx,
         !goal.vehicle && app.game.placed === 0 && !app.selected
           ? shortMasteryTarget(vehicleMastery(app.game.vehicle.id, app.recordTarget))
-          : recordDetail(record, score, app.recordTarget),
+          : recordDetail(record, score, app.recordTarget, app.game.deliveryRun),
         l.stage.right - 6,
         recordY + 16,
         10,
@@ -548,7 +571,7 @@ export function createView(platform, art) {
         'right',
         1,
       );
-      if (!app.station && app.game.placed === 0 && !app.selected && goal.vehicle && !app.orderStatus) {
+      if (app.game.placed === 0 && !app.selected && goal.vehicle && !app.orderStatus) {
         text(
           ctx,
           `${goal.vehicle.name} · 还差 ¥${goal.remaining}`,
@@ -570,9 +593,10 @@ export function createView(platform, art) {
     prepareChoices(app);
     sliced(ctx, art.shelf, l.shelf, 120);
     const availableChoices = app.skill?.order && app.game.placed >= app.skill.config.count ? [] : choices;
+    const upright = app.game.landingOrder?.upright;
     availableChoices.forEach(({ canvas, bounds, shape, freight }, i) => {
       const r = l.choices[i],
-        chosen = app.selected?.shape.id === shape.id;
+        chosen = !app.selected?.cargo && app.selected?.shape.id === shape.id;
       ctx.save();
       const enter = app.renderer.reducedMotion ? 1 : arrival(time - app.offerArrival - i * 0.055);
       const lift = chosen ? 5 * (app.renderer.reducedMotion ? 1 : arrival(app.selected.age)) : 0;
@@ -601,25 +625,34 @@ export function createView(platform, art) {
         text(ctx, '✓', r.x + bounds.left + 2, artY + bounds.top + 2, 13, '#fff5d6', 'center');
       }
       ctx.restore();
-      freightInfo(freight, l.choiceInfo[i], l.height <= 680);
+      freightInfo(freight, l.choiceInfo[i], l.height <= 680, upright && canStand(shape));
       ctx.restore();
     });
     const turn = Math.min(
       app.skill?.order ? app.skill.config.count : Infinity,
       Math.max(1, app.game.placed + (app.game.phase === 'ready' ? 1 : 0)),
     );
-    if (hint?.kind !== 'intro')
+    if ((!app.station || (app.skill && !app.skill.order)) && hint?.kind !== 'intro')
       text(ctx, `第 ${turn} 件`, l.turn.x, l.turn.y, 9, '#553028', 'right');
     const checkout = describeCheckout(app.game, app.activePointer);
-    button(
+    const controls = app.workbenchControls;
+    if (controls.rotate)
+      button(ctx, art.plaque, controls.rotate, '旋转 90°', press(app, 'rotate'), !app.enabled('rotate'), false);
+    if (controls.checkout) button(
       ctx,
       art.primary,
-      l.checkout,
+      controls.checkout,
       checkout.amount ? `${checkout.label} · ${checkout.amount}` : checkout.label,
       press(app, 'checkout'),
       checkout.disabled,
     );
-    drawCheckoutCue(ctx, l.checkout, hint);
+    if (controls.checkout) drawCheckoutCue(ctx, controls.checkout, hint);
+    if (!controls.rotate && !controls.checkout && !app.result && !app.skillResult) {
+      const status = app.game.phase === 'ready' ? '拖动货物上车' : checkout.label;
+      const r = l.checkoutSolo;
+      roundBox(ctx, r.x + r.width / 2 - 70, r.y + 10, 140, 32, 10, '#fff1d8ed');
+      text(ctx, status, r.x + r.width / 2, r.y + r.height / 2, 13, '#5b3526', 'center');
+    }
     if (app.result && !app.departure.active) receipt(app);
     if (app.toast && !hint && !app.riskNotice && time < app.toast.until && (!app.result || app.toast.warn)) {
       ctx.font = 'bold 12px sans-serif';
@@ -680,8 +713,10 @@ export function createView(platform, art) {
       top = Math.min(DECK_Y - 90, app.game.top),
       floor = DECK_Y + 56;
     let reach = Math.max(110, app.game.vehicle.deckWidth / 2 + 20, app.game.vehicle.viewReach || 0);
-    for (const p of cargo)
-      reach = Math.max(reach, 180 - p.body.bounds.min.x, p.body.bounds.max.x - 180);
+    for (const p of cargo) {
+      const bounds = parcelBounds(p);
+      reach = Math.max(reach, 180 - bounds.min.x, bounds.max.x - 180);
+    }
     const scale = Math.min(230 / (floor - top), 440 / (reach * 2));
     c.save();
     c.translate(250, 380);
@@ -689,6 +724,10 @@ export function createView(platform, art) {
     c.translate(-180, -floor);
     drawVehicle(c, app.game.vehicle);
     for (const p of cargo) {
+      if (p.soft) {
+        drawSack(c, sackOutline(p.soft.nodes));
+        continue;
+      }
       const pose = parcelPose(p);
       drawParcel(c, p.shape, pose.x, pose.y, pose.angle);
     }

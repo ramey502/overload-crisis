@@ -181,7 +181,7 @@ export function pill(ctx, x, y, w, h, label, primary = false) {
     ctx,
     label,
     x + w / 2,
-    y + h / 2 + 0.5,
+    y + h / 2,
     h >= 34 ? 14 : 12,
     primary ? '#fffdf3' : ink,
     'center',

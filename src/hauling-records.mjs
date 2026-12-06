@@ -1,5 +1,6 @@
 import {
   CHALLENGE_VERSION,
+  DAILY_RECORD_VERSION,
   SEQUENCE_VERSION,
   chinaDate,
   settledHaul,
@@ -7,29 +8,29 @@ import {
 } from './hauling-challenges.mjs';
 
 export function createHaulingRecords({ read, write, now = Date.now }) {
-  const key = (mode) => `one-more-${mode}-challenges-v1`;
-  const hydrate = (mode) => {
+  const key = (mode, sequence) => `one-more-${mode}-challenges-v${sequence}`;
+  const hydrate = (mode, sequence = SEQUENCE_VERSION) => {
     try {
-      const value = read(key(mode));
+      const value = read(key(mode, sequence));
       if (
         value?.version === 1 &&
         value.rule === CHALLENGE_VERSION &&
-        value.sequence === SEQUENCE_VERSION &&
+        value.sequence === sequence &&
         Array.isArray(value.entries)
       )
         return value.entries;
     } catch {}
     return null;
   };
-  const readDaily = () =>
-    hydrate('daily')
+  const readDaily = (sequence = DAILY_RECORD_VERSION) =>
+    hydrate('daily', sequence)
       ?.filter(
         (record) =>
           /^\d{4}-\d{2}-\d{2}$/.test(record?.date) &&
           Number.isSafeInteger(record.count) &&
           record.count > 0 &&
-          validHaul(record.best) &&
-          validHaul(record.latest) &&
+          validHaul(record.best, sequence) &&
+          validHaul(record.latest, sequence) &&
           record.best.score >= record.latest.score,
       )
       .map(({ date, count, best, latest }) => ({
@@ -56,23 +57,24 @@ export function createHaulingRecords({ read, write, now = Date.now }) {
       }));
   let daily = readDaily() ?? [],
     friends = readFriends() ?? [];
+  const previousDaily = Array.from({ length: DAILY_RECORD_VERSION - SEQUENCE_VERSION },
+    (_, i) => readDaily(SEQUENCE_VERSION + i) ?? []).flat();
   let dailyUnsaved = false,
     friendUnsaved = false;
-  function dailyHistory() {
+  function recent(entries) {
     const time = now();
-    const byDate = new Map(daily.map((record) => [record.date, record]));
-    daily = Array.from({ length: 7 }, (_, index) => byDate.get(chinaDate(time, index))).filter(
+    const byDate = new Map(entries.map((record) => [record.date, record]));
+    return Array.from({ length: 7 }, (_, index) => byDate.get(chinaDate(time, index))).filter(
       Boolean,
     );
-    return daily;
   }
-  dailyHistory();
   function save(mode, entries) {
+    const sequence = mode === 'daily' ? DAILY_RECORD_VERSION : SEQUENCE_VERSION;
     try {
-      write(key(mode), {
+      write(key(mode, sequence), {
         version: 1,
         rule: CHALLENGE_VERSION,
-        sequence: SEQUENCE_VERSION,
+        sequence,
         entries,
       });
       return true;
@@ -81,8 +83,8 @@ export function createHaulingRecords({ read, write, now = Date.now }) {
     }
   }
   return {
-    today: () => dailyHistory().find(({ date }) => date === chinaDate(now())) ?? null,
-    dailyHistory,
+    today: () => daily.find(({ date }) => date === chinaDate(now())) ?? null,
+    dailyHistory: () => recent([...previousDaily, ...daily]),
     friendHistory: () => friends,
     finish(order, settlement) {
       const result = settledHaul(settlement);
@@ -96,7 +98,7 @@ export function createHaulingRecords({ read, write, now = Date.now }) {
         return { saved: !friendUnsaved };
       }
       if (!dailyUnsaved) daily = readDaily() ?? daily;
-      const history = dailyHistory();
+      const history = recent(daily);
       const previous = history.find(({ date }) => date === order.date);
       const newBest = !previous || result.score > previous.best.score;
       const best = newBest ? result : previous.best;
@@ -111,7 +113,8 @@ export function createHaulingRecords({ read, write, now = Date.now }) {
         },
         ...history.filter(({ date }) => date !== order.date),
       ];
-      dailyUnsaved = !save('daily', dailyHistory());
+      daily = recent(daily);
+      dailyUnsaved = !save('daily', daily);
       return { best, newBest, saved: !dailyUnsaved };
     },
   };

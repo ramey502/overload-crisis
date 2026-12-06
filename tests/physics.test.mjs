@@ -4,13 +4,14 @@ import Matter from 'matter-js';
 import { createGame, DECK_Y, SHAPES } from '../src/physics.mjs';
 import { createParcelBody, parcelPose } from '../src/shapes.mjs';
 import { freshSeed } from '../src/challenge.mjs';
+import { createLoadingGame } from '../src/transport-orders.mjs';
 const settle = (game) => {
   for (let i = 0; i < 1200 && !['ready', 'finished'].includes(game.phase); i++) game.step();
   assert.ok(['ready', 'finished'].includes(game.phase), 'cargo should settle in under 20 seconds');
 };
 test('all cargo settles upright or inverted; rectangular parcels also land on their sides', () => {
-  assert.equal(SHAPES.length, 14);
-  for (const shape of SHAPES)
+  assert.equal(SHAPES.length, 19);
+  for (const shape of SHAPES.filter(shape => !shape.soft))
     for (const angle of shape.geometry ? [0, Math.PI] : [0, Math.PI / 2, Math.PI, Math.PI * 1.5]) {
       const game = createGame(Matter, 42);
       game.pairs[game.placed] = [shape, SHAPES[0]];
@@ -26,6 +27,89 @@ test('all cargo settles upright or inverted; rectangular parcels also land on th
       assert.equal(game.phase, 'finished');
       game.destroy();
     }
+});
+
+test('the lowest guide tracks actual cargo and a gentle release can save a marginal stack', () => {
+  for (const gentle of [true, false]) {
+    const game = createLoadingGame(Matter, 2, { vehicle: 'trolley' });
+    try {
+      const box = SHAPES.find(({ id }) => id === 'square');
+      game.pairs[0] = [box];
+      const deck = game.placement(box, 180, Infinity, 0);
+      assert.equal(deck.surface, DECK_Y);
+      assert.equal(deck.guide.y, DECK_Y - 3);
+      assert.ok(game.drop(box.id, 180, deck.y));
+      settle(game);
+
+      const hammer = SHAPES.find(({ id }) => id === 'hammer');
+      game.pairs[1] = [hammer];
+      const low = game.placement(hammer, 202, 500, 0);
+      assert.ok(low.supported && Math.abs(low.surface - game.parcels[0].body.bounds.min.y) < 0.2);
+      assert.equal(low.x, 202, 'the guide does not pull the cargo sideways');
+      assert.equal(low.guide.y, low.surface - 3);
+      assert.equal(low.y, low.landingY - 3);
+      const releaseY = gentle ? low.y : low.landingY - 95;
+      assert.equal(game.placement(hammer, 202, releaseY, 0).y, releaseY);
+      assert.ok(game.drop(hammer.id, 202, releaseY));
+      settle(game);
+      assert.equal(game.score, gentle ? 36 : 12);
+      assert.equal(game.lost, gentle ? 0 : 1);
+    } finally {
+      game.destroy();
+    }
+  }
+});
+
+test('turning the hammer moves its mass toward the head, and an unbraced reel rolls off a wedge', () => {
+  const hammer = SHAPES.find(({ id }) => id === 'hammer');
+  const down = createParcelBody(Matter, hammer, 180, 300, Math.PI / 2);
+  const up = createParcelBody(Matter, hammer, 180, 300, 3 * Math.PI / 2);
+  assert.ok(down.position.y > 320 && up.position.y < 280);
+
+  const game = createGame(Matter, 0, { vehicle: 'trolley' });
+  try {
+    const wedge = SHAPES.find(({ id }) => id === 'wedge');
+    game.pairs[0] = [wedge];
+    assert.ok(game.drop(wedge.id, 145, game.placement(wedge, 145, Infinity, 0).landingY - 12));
+    settle(game);
+    const reel = SHAPES.find(({ id }) => id === 'spool');
+    game.pairs[1] = [reel];
+    assert.ok(game.drop(reel.id, 149, game.placement(reel, 149, Infinity, 0).landingY - 12));
+    settle(game);
+    assert.equal(game.parcels.at(-1).lost, true);
+    assert.ok(parcelPose(game.parcels.at(-1)).x > 260);
+  } finally {
+    game.destroy();
+  }
+});
+
+test('moving existing cargo removes its support and settles the same load without another offer', () => {
+  const game = createLoadingGame(Matter, 2, { vehicle: 'flatbed' });
+  try {
+    game.pairs[0] = [SHAPES.find(({ id }) => id === 'square')];
+    game.pairs[1] = [SHAPES.find(({ id }) => id === 'small')];
+    assert.ok(game.drop('square', 180, 480));
+    settle(game);
+    assert.ok(game.drop('small', 180, 480));
+    settle(game);
+    const [base, top] = game.cargo;
+    const oldBody = base.body;
+    const originalHeight = top.body.position.y;
+    const offers = game.offers;
+    assert.equal(game.cargoAt(base.body.position), base);
+    assert.equal(game.score, 24);
+    assert.ok(game.moveCargo(base, 245, 480, 0));
+    assert.equal(game.moveCargo(base, 180, 480, 0), false);
+    settle(game);
+    assert.equal(game.placed, 2);
+    assert.equal(game.offers, offers);
+    assert.ok(top.body.position.y > originalHeight + 48);
+    assert.equal(game.score, 24);
+    assert.ok(!game.engine.world.bodies.includes(oldBody));
+    assert.equal(game.drainEvents().at(-1).earned, 0);
+  } finally {
+    game.destroy();
+  }
 });
 test('previously secured cargo loses its value when knocked off, exactly once', () => {
   const game = createGame(Matter, 8);

@@ -1,6 +1,5 @@
 import { VEHICLES } from './routes.mjs';
 import { canUseVehicle } from './career.mjs';
-import { COSMETICS } from './cosmetic-catalog.mjs';
 import { skillCards } from './skill-challenges.mjs';
 import { currentFriendSeed, dailyOrder, friendOrder, ROUNDS } from './hauling-challenges.mjs';
 import { transportOrders } from './transport-orders.mjs';
@@ -25,7 +24,6 @@ export function createLocalStationServices({
     },
     config: {
       vehicles: VEHICLES,
-      cosmetics: COSMETICS,
       rounds: ROUNDS,
       canUseVehicle,
       skillCards,

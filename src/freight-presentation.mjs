@@ -13,6 +13,11 @@ const labels = new Map([
   ['basket', '宽身轻件'],
   ['fridge', '高件家电'],
   ['gramophone', '异形轮廓'],
+  ['wedge', '翻转可拼平'],
+  ['hex', '双面卡稳'],
+  ['hammer', '锤头偏重'],
+  ['spool', '遇斜面会滚'],
+  ['sack', '软袋会顺缝下沉'],
 ]);
 
 export function describeFreight({ id, name = '普通货物', value }) {

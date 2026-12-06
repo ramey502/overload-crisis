@@ -34,7 +34,7 @@ test('the nine offered shapes have distinct short labels and use the actual offe
 });
 
 test('enabled irregular freight has specific labels and unknown shapes keep neutral presentation', () => {
-  const newLabels = ['凳腿可跨放', '宽口窄底', '宽身轻件', '高件家电', '异形轮廓'];
+  const newLabels = ['凳腿可跨放', '宽口窄底', '宽身轻件', '高件家电', '异形轮廓', '翻转可拼平', '双面卡稳', '锤头偏重', '遇斜面会滚', '软袋会顺缝下沉'];
   for (const [index, shape] of SHAPES.slice(9).entries()) {
     assert.equal(describeFreight(shape).label, newLabels[index]);
     assert.equal(describeFreight(shape).name, shape.name);

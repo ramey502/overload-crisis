@@ -2,6 +2,8 @@ import {
   rotationHelp,
   ROTATION_HELP_KEY,
   emptyPlayfield,
+  grabCargo,
+  grabDivider,
   isRotationTap,
 } from '../src/interaction.mjs';
 import { GAME_NAME } from '../src/brand.mjs';
@@ -130,7 +132,7 @@ export class NativeGame {
     this.renderer = createRenderer(
       this.stageCanvas,
       () => this.game,
-      () => this.selected,
+      () => this.station?.modal?.kind === 'delivery' ? null : this.selected,
       {
         getBounds: () => this.layout.stage,
         getPixelRatio: () => this.dpr,
@@ -138,12 +140,13 @@ export class NativeGame {
         observeResize: false,
         Matter,
         isHolding: () => this.activePointer !== null,
+        dividerPreview: () => this.gesture?.divider?.x,
       },
     );
     this.p3 = createP3Runtime({
       art, storage: {read:key => this.wx.getStorageSync(key), write:(key,value) => this.wx.setStorageSync(key,value)},
       game:() => this.game, previewVehicle:() => this.station?.vehicle ?? this.dispatch?.preview ?? this.dispatch?.vehicle ?? this.game.vehicle.id,
-      parentLabel: () => this.station?.page === 'vehicle-detail' ? '返回车辆详情' : '返回搬运站',
+      parentLabel: () => this.station?.page === 'more' ? '返回更多' : '返回搬运站',
       openActivities: () => {
         if (this.station) { this.p3.panel.close(); this.station.tab('activity-hub'); }
         else this.p3.panel.open('live');
@@ -400,20 +403,38 @@ export class NativeGame {
   cancelDrag() {
     this.activePointer = null;
     this.gesture = null;
-    if (this.selected) this.selected.dragging = false;
+    if (this.selected?.cargo) this.selected = null;
+    else if (this.selected) this.selected.dragging = false;
   }
   updateDrag(point) {
-    if (!this.selected || point.identifier !== this.activePointer || !this.gesture) return;
+    if (point.identifier !== this.activePointer || !this.gesture) return;
     const x = point.clientX,
       y = point.clientY;
     if (Math.hypot(x - this.gesture.x, y - this.gesture.y) > 7) this.gesture.moved = true;
     if (!this.gesture.moved || !contains(this.layout.stage, x, y)) return;
+    if (this.gesture.divider) {
+      const point = this.renderer.worldPoint(x, y);
+      this.gesture.divider.x = this.game.dividerLimit(point.x + this.gesture.divider.offset);
+      return;
+    }
+    if (this.gesture.grabbed) this.selected = this.gesture.grabbed;
+    if (!this.selected) return;
     this.gesture.point = { identifier: point.identifier, clientX: x, clientY: y };
     const s = this.selected;
     const pos = this.renderer.heldPlacement(s, x, y);
     s.x = pos.x;
     s.y = pos.y;
     s.dragging = true;
+  }
+  get workbenchControls() {
+    const l = this.layout;
+    const ready = this.game.phase === 'ready';
+    const rotate = ready && !!this.selected && !this.selected.cargo;
+    const checkout = this.game.canBrake || (ready && this.game.placed > 0);
+    return {
+      rotate: rotate ? (checkout ? l.rotate : l.rotateSolo) : null,
+      checkout: checkout ? (rotate ? l.checkout : l.checkoutSolo) : null,
+    };
   }
   controlAt(x, y) {
     const l = this.layout;
@@ -456,22 +477,25 @@ export class NativeGame {
     }
     if (this.skill && contains(l.skillExit, x, y)) return 'skillExit';
     if (this.skill?.canRetry && contains(l.skillQuickRetry, x, y)) return 'skillRetry';
-    if (this.departure.active) return contains(l.sound, x, y) ? 'sound' : null;
+    if (this.departure.active) return !this.station && contains(l.sound, x, y) ? 'sound' : null;
     if (this.result) {
-      if (this.result.newRewards && !this.result.order && !this.result.liveObjective &&
+      if (!this.station && this.result.newRewards && !this.result.order && !this.result.liveObjective &&
           contains(l.resultRewards, x, y)) return 'p3Live';
-      if (contains(l.restart, x, y)) return 'restart';
-      if (contains(l.newRun, x, y)) return 'newRun';
-      if (contains(l.share, x, y)) return 'share';
+      const receipt = this.station ? l.compactResult : l;
+      if (contains(receipt.restart, x, y)) return 'restart';
+      if (contains(receipt.newRun, x, y)) return 'newRun';
+      if (contains(receipt.share, x, y)) return 'share';
       return null;
     }
-    if (this.station && !this.skill && contains(l.dispatchOpen, x, y)) return 'pause';
+    if (this.station && !this.skill && contains(l.pause, x, y)) return 'pause';
     if (!this.station && !this.skill && this.game.placed === 0) {
       if (this.p3.flags.liveOpsEnabled && contains(l.p3Live, x, y)) return 'p3Live';
       if (contains(l.dispatchOpen, x, y)) return 'dispatchOpen';
       if (contains(l.challengeOpen, x, y)) return 'center:open';
     }
-    for (const key of ['sound', 'checkout']) if (contains(l[key], x, y)) return key;
+    if (!this.station && contains(l.sound, x, y)) return 'sound';
+    for (const [key, bounds] of Object.entries(this.workbenchControls))
+      if (bounds && contains(bounds, x, y)) return key;
     return null;
   }
   enabled(key) {
@@ -484,6 +508,8 @@ export class NativeGame {
       return !!this.dispatch && canUseVehicle(this.career.snapshot, this.dispatch.preview ?? this.dispatch.vehicle);
     if (key === 'checkout')
       return !describeCheckout(this.game, this.activePointer).disabled;
+    if (key === 'rotate')
+      return !!this.selected && this.game.phase === 'ready' && this.activePointer === null;
     return true;
   }
   touchStart(event) {
@@ -524,8 +550,10 @@ export class NativeGame {
         this.gesture = { x, y, fromCard: true, moved: false, started: this.time };
       } else if (contains(this.layout.stage, x, y)) {
         this.sound.unlock();
-        if (!this.selected) {
-          this.notify('先选下面的一个箱子');
+        const divider = grabDivider(this.game, this.renderer, x, y);
+        const grabbed = divider ? null : grabCargo(this.game, this.renderer, x, y);
+        if (!this.selected && !grabbed && !divider) {
+          this.notify('先选下面的一件货');
           continue;
         }
         this.activePointer = p.identifier;
@@ -533,10 +561,12 @@ export class NativeGame {
           x,
           y,
           fromCard: false,
+          grabbed,
+          divider,
           moved: false,
           started: this.time,
           blank:
-            y > this.layout.stage.y + 65 &&
+            !grabbed && !divider && y > this.layout.stage.y + 65 &&
             emptyPlayfield(Matter, this.game, this.selected, this.renderer.worldPoint(x, y)),
         };
       }
@@ -580,7 +610,6 @@ export class NativeGame {
       const press = this.pressed.get(p.identifier);
       this.pressed.delete(p.identifier);
       if (press && press.key === this.controlAt(p.clientX, p.clientY) && this.enabled(press.key)) {
-        if (this.station && press.key === 'p3Live') { this.station.tab('activity-hub'); return; }
         if (press.key === 'p3Live' || press.key === 'p3Garage') {
           this.cancelDrag();
           this.panelPaintedAt = null;
@@ -589,7 +618,10 @@ export class NativeGame {
         }
         if (press.key === 'pause' || (this.station && press.key === 'skillExit' && !this.skillResult)) { this.station.pause(); return; }
         if (this.station && ['newRun','skillExit','center:leave'].includes(press.key)) { this.station.returnFromRun(); return; }
-        if (press.key === 'restart') this.restart();
+        if (press.key === 'restart') {
+          if (this.station && this.nextLoadAvailable) this.restart(freshSeed(this.game.seed));
+          else this.restart();
+        }
         if (press.key === 'newRun' || press.key === 'dispatchOpen') this.openDispatch();
         if (press.key === 'dispatchClose') this.dispatch = null;
         if (press.key === 'dispatchStart') this.startDispatch();
@@ -600,31 +632,44 @@ export class NativeGame {
           this.refreshDispatchGoal();
         }
         if (press.key === 'sound') this.sound.toggle();
-        if (press.key === 'checkout') this.checkout();
-        if (press.key === 'share') this.share();
+        if (press.key === 'rotate') this.rotate();
+        if (press.key === 'checkout') this.requestCheckout();
+        if (press.key === 'share') {
+          if (this.station) this.station.resultOptions(this.nextLoadAvailable ? () => this.restart() : null, () => this.share());
+          else this.share();
+        }
         if (press.key.startsWith('skill')) this.useSkillControl(press.key);
         if (press.key.startsWith('center:')) this.useCenter(press.key.slice('center:'.length));
       }
       if (p.identifier !== this.activePointer) continue;
       this.updateDrag(p);
+      const divider = this.gesture.divider;
       const drop =
         this.selected && contains(this.layout.stage, p.clientX, p.clientY) && this.gesture.moved;
       const turn =
         contains(this.layout.stage, p.clientX, p.clientY) && isRotationTap(this.gesture, this.time);
       this.activePointer = null;
       this.gesture = null;
+      if (divider) {
+        if (contains(this.layout.stage, p.clientX, p.clientY)) this.game.shiftDivider(divider.x);
+        continue;
+      }
       if (turn) {
         this.rotate();
         this.renderer.effect({ type: 'turn', ...this.renderer.worldPoint(p.clientX, p.clientY) });
       }
       if (drop) {
         const s = this.selected;
-        if (this.skill ? this.skill.release(s) : this.game.drop(s.shape.id, s.x, s.y, s.angle)) this.selected = null;
+        const dropped = s.cargo ? this.game.moveCargo(s.cargo, s.x, s.y, s.angle) :
+          this.skill ? this.skill.release(s) : this.game.drop(s.shape.id, s.x, s.y, s.angle);
+        if (dropped) this.selected = null;
         else {
-          this.selected.dragging = false;
+          if (s.cargo) this.selected = null;
+          else this.selected.dragging = false;
           this.notify('这里太挤了，往上挪一点', true);
         }
-      } else if (this.selected) this.selected.dragging = false;
+      } else if (this.selected?.cargo) this.selected = null;
+      else if (this.selected) this.selected.dragging = false;
     }
   }
   touchCancel(event) {
@@ -642,8 +687,18 @@ export class NativeGame {
       if (p.identifier === this.activePointer) this.cancelDrag();
     }
   }
-  checkout() {
-    if (this.game.checkout()) {
+  requestCheckout() {
+    if (this.game.driving && this.game.phase === 'closing') {
+      if (this.game.brake()) this.sound.play('stable');
+      return;
+    }
+    if (this.station && this.game.deliveryRun && this.game.cargo.length)
+      this.station.chooseDelivery(this.game, route => this.checkout(route));
+    else this.checkout();
+  }
+  checkout(route) {
+    if (this.game.checkout(route)) {
+      if (this.game.driving) this.sound.play('departure');
       if (!this.skill) this.onboarding.interact();
       this.risk.clear();
       this.renderer.clearWobble();
@@ -828,6 +883,14 @@ export class NativeGame {
       order: orderReceipt(transportProgress(this.game, Matter), this.orderRecords),
       liveObjective: this.p3.live.challengeResult(this.p3.challenge, this.game),
       ...freight,
+      landingBonus: this.game.landingBonus,
+      fitBonus: this.game.fitBonus,
+      deliveryRun: this.game.deliveryRun,
+      driving: this.game.driving,
+      roadLost: this.game.roadLost,
+      roadBonus: this.game.roadBonus,
+      brakedBump: this.game.brakedBump,
+      routeName: this.game.route?.name,
       newBest: mastery.best > mastery.previousBest,
       previousBest: this.recordTarget,
       reason: this.game.finishReason,
@@ -840,7 +903,7 @@ export class NativeGame {
     this.toast = null;
     this.pressed.clear();
     if (
-      this.departure.start(this.result.reason, this.result.delivered, this.renderer.reducedMotion)
+      !this.game.driving && this.departure.start(this.result.reason, this.result.delivered, this.renderer.reducedMotion)
     )
       this.sound.play('departure');
     else this.sound.play('finished');
@@ -871,6 +934,9 @@ export class NativeGame {
     } catch {
       this.notify('暂时无法转发，请稍后再试', true);
     }
+  }
+  get nextLoadAvailable() {
+    return !this.game.transportOrder && !this.p3.challenge;
   }
   prepareChallengeShare() {
     const snapshot = this.skillResult;
@@ -966,7 +1032,7 @@ export class NativeGame {
       if (!this.risk.observe(e, guided)) continue;
       if (e.type !== 'wobble' || this.risk.notice?.kind === 'wobble') this.renderer.effect(e);
       if (guided || this.risk.notice) this.toast = null;
-      if (e.type === 'drop') {
+      if (e.type === 'drop' || e.type === 'move') {
         this.incomePulse = null;
         this.sound.play('drop');
       }
@@ -976,13 +1042,13 @@ export class NativeGame {
         if (e.speed > 4) this.platform.vibrate(e.heavy);
       }
       if (e.type === 'stable') {
-        this.offerArrival = this.time;
+        if (!e.repositioned) this.offerArrival = this.time;
         if (e.earned > 0) {
           if (this.game.score > previousScore && this.game.phase !== 'finished')
             this.incomePulse = { started: this.time };
-          this.sound.play(e.closeCall ? 'rescue' : 'stable');
+          this.sound.play(e.closeCall || e.landing || e.fit ? 'rescue' : 'stable');
           this.sound.play('cash');
-          if (e.closeCall) this.platform.vibrate(false);
+          if (e.closeCall || e.landing || e.fit) this.platform.vibrate(false);
         }
         if (!this.skill && !this.recordCelebrated && recordProgress(this.game.score, this.recordTarget).exceeded) {
           this.recordCelebrated = true;
@@ -1007,6 +1073,11 @@ export class NativeGame {
         this.station.invitation(entry);
       }
       if (this.menuPaintedAt == null || now - this.menuPaintedAt >= 1000) {
+        const overlaysClassic = this.station.overlaysClassic;
+        if (overlaysClassic) {
+          this.renderer.render(0, this.time);
+          this.view.render(this, this.time, null);
+        }
         const ctx = this.platform.screen.getContext('2d');
         const info = this.platform.windowInfo();
         const scale = this.platform.screen.width / info.windowWidth;
@@ -1014,6 +1085,7 @@ export class NativeGame {
         this.stationView.draw(ctx, info.windowWidth, info.windowHeight, {
           top: Math.max(info.safeArea?.top || 0, info.capsule?.bottom || 0),
           bottom: Math.max(0, info.windowHeight - (info.safeArea?.bottom ?? info.windowHeight)),
+          preserveScene: overlaysClassic,
         });
         this.menuPaintedAt = now;
       }

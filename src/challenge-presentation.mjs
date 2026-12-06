@@ -47,7 +47,8 @@ export function receiptCopy(order, result) {
     return {
       title: '今日搬运成绩',
       headline: `实收 ${scoreText(result.score)}`,
-      subtitle: result.newBest ? '刷新今日纪录' : `${finishText(result)} · 今日纪录未刷新`,
+      subtitle: [result.routeName, result.brakedBump >= 0 ? `刹第${result.brakedBump + 1}坎` : '',
+        result.newBest ? '刷新今日纪录' : finishText(result)].filter(Boolean).join(' · '),
       details: [
         ['今日最佳', scoreText(result.best.score)],
         ['送达 / 尝试', `${result.delivered} / ${result.attempted} 件`],

@@ -9,14 +9,19 @@ import {
   cargoSprites,
   vehicleSprites,
 } from './art-textures.mjs';
-import { localPolygons } from './shapes.mjs';
+import { canStand, isUpright, localPolygons, parcelBounds } from './shapes.mjs';
+import { sackOutline } from './soft-freight.mjs';
+import { packingHint } from './loading-freight.mjs';
+import { floorLockTarget, previewJoin, shapeFitHint } from './shape-fits.mjs';
 import { drawOnboarding, ROTATION_CHIP } from './onboarding-art.mjs';
 import { HEIGHT_LIMIT } from './transport-orders.mjs';
+import { landingOrderHint, landingOrderLabel, landingPreviewLabel } from './risk-presentation.mjs';
 import { balanceNotice, createLoadBalance, loadMoment, rotatePoint, tiltPose } from './load-balance.mjs';
 
 const CLOSE_ZOOM = 1.35;
 const FLOOR_Y = DECK_Y + 56;
 const FLOOR_INSET = 24;
+const FORECAST_TOP = 56;
 
 function line(ctx, points, color, width = 1) {
   ctx.beginPath();
@@ -111,6 +116,154 @@ function silhouette(ctx, shape, x, y, angle, fill, stroke) {
   ctx.restore();
 }
 
+function drawShapedFreight(ctx, shape, appearance) {
+  const { width: w, height: h, color, tape } = shape;
+  const wedge = shape.id === 'wedge';
+  const edge = shape.id === 'hex' ? '#264e42' : '#553a2c';
+  const fill = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+  fill.addColorStop(0, tape);
+  fill.addColorStop(0.35, color);
+  fill.addColorStop(1, edge);
+  parcelPath(ctx, shape);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.save();
+  ctx.clip();
+  ctx.shadowColor = 'transparent';
+  if (shape.id !== 'hammer') {
+    ctx.save();
+    ctx.scale(0.88, 0.8);
+    if (wedge) ctx.translate(-2, 3);
+    ctx.lineWidth = 1.6;
+    silhouette(ctx, shape, 0, 0, 0, '#ffedb62a', tape);
+    ctx.restore();
+  }
+  if (wedge) {
+    ctx.save();
+    ctx.scale(w / 96, h / 54);
+    ctx.strokeStyle = '#8344216b';
+    ctx.lineWidth = 1.2;
+    for (const y of [-14, -5, 4, 13, 20]) {
+      ctx.beginPath();
+      ctx.moveTo(-48, y);
+      ctx.bezierCurveTo(-31, y + 4, -16, y - 5, 48, y + 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#44352f';
+    ctx.fillRect(-48, 22, 96, 5);
+    ctx.fillStyle = '#846857';
+    for (let x = -43; x < 44; x += 7) ctx.fillRect(x, 23, 3, 2);
+    ctx.restore();
+  } else if (shape.id === 'hex') {
+    ctx.save();
+    ctx.scale(w / 70, h / 58);
+    ctx.fillStyle = '#e2eaca';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 18, 19, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ced58a';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '800 21px -apple-system, "PingFang SC", sans-serif';
+    ctx.fillStyle = '#30513a';
+    ctx.fillText('茶', 0, 1);
+    ctx.restore();
+  } else if (shape.id === 'hammer') {
+    const rubber = ctx.createLinearGradient(23, -19, 44, 19);
+    rubber.addColorStop(0, '#73777b');
+    rubber.addColorStop(0.5, '#40464b');
+    rubber.addColorStop(1, '#202a33');
+    ctx.fillStyle = rubber;
+    ctx.fillRect(23, -19, 21, 38);
+    ctx.fillStyle = '#9fa6aa';
+    ctx.fillRect(27, -13, 12, 3);
+    ctx.fillRect(27, 10, 12, 3);
+    ctx.fillStyle = '#313b3a';
+    ctx.fillRect(-44, -5, 25, 10);
+    ctx.fillStyle = '#c18b55';
+    for (let x = -40; x < -22; x += 5) ctx.fillRect(x, -4, 2, 8);
+    ctx.fillStyle = '#bdc5be';
+    ctx.fillRect(17, -5, 6, 10);
+  } else {
+    for (const [radius, fill, stroke] of [[23, '#2e5061', '#66442a'], [7, '#ecd7a8', '#342e2a']]) {
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, 2 * Math.PI);
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#7fb5c4';
+    ctx.lineWidth = 1.4;
+    for (const radius of [11, 15, 19]) {
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, -0.4, 5.4);
+      ctx.stroke();
+    }
+  }
+  drawCargoMark(ctx, shape, appearance.cargo);
+  ctx.restore();
+  ctx.shadowColor = 'transparent';
+  parcelPath(ctx, shape);
+  ctx.strokeStyle = edge;
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+export function drawSack(ctx, points) {
+  const minX = Math.min(...points.map(([x]) => x)), maxX = Math.max(...points.map(([x]) => x));
+  const minY = Math.min(...points.map(([, y]) => y)), maxY = Math.max(...points.map(([, y]) => y));
+  const fill = ctx.createLinearGradient(minX, minY, maxX, maxY);
+  fill.addColorStop(0, '#f6d7a0');
+  fill.addColorStop(0.58, '#bd925c');
+  fill.addColorStop(1, '#815638');
+  ctx.save();
+  ctx.beginPath();
+  const first = points[0], last = points.at(-1);
+  ctx.moveTo((first[0] + last[0]) / 2, (first[1] + last[1]) / 2);
+  for (const [i, point] of points.entries()) {
+    const next = points[(i + 1) % points.length];
+    ctx.quadraticCurveTo(...point, (point[0] + next[0]) / 2, (point[1] + next[1]) / 2);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#704a31';
+  ctx.stroke();
+  ctx.save();
+  ctx.clip();
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = '#70492b38';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  for (let y = minY + 3; y < maxY; y += 4) {
+    ctx.moveTo(minX, y);
+    ctx.lineTo(maxX, y + 7);
+  }
+  ctx.stroke();
+  ctx.beginPath();
+  for (let x = minX + 3; x < maxX; x += 5) {
+    ctx.moveTo(x, minY);
+    ctx.lineTo(x + 3, maxY);
+  }
+  ctx.strokeStyle = '#fff0c352';
+  ctx.stroke();
+  const [bx, by] = points[3], [cx, cy] = points[4];
+  line(ctx, [[bx, by], [cx, cy]], '#68402a', 3.5);
+  line(ctx, [[bx - 3, by], [cx - 3, cy]], '#f4d59b', 1.4);
+  ctx.beginPath();
+  ctx.arc((bx + cx) / 2 - 5, (by + cy) / 2, 2.7, 0, 2 * Math.PI);
+  ctx.fillStyle = '#654127';
+  ctx.fill();
+  ctx.restore();
+  ctx.restore();
+}
+
 // Artwork and the held silhouette follow the same cargo geometry.
 export function drawParcel(ctx, shape, x, y, angle = 0, scale = 1, alpha = 1, ghost = false, appearance = loadout()) {
   const w = shape.width,
@@ -123,7 +276,12 @@ export function drawParcel(ctx, shape, x, y, angle = 0, scale = 1, alpha = 1, gh
   ctx.shadowColor = ghost ? '#fff7e4' : '#51292e55';
   ctx.shadowBlur = ghost ? 3 : 2;
   ctx.shadowOffsetY = ghost ? 0 : 2;
-  if (shape.artwork) {
+  const shaped = shape.geometry && !shape.artwork;
+  if (shape.soft) {
+    drawSack(ctx, shape.outline);
+  } else if (shaped) {
+    drawShapedFreight(ctx, shape, appearance);
+  } else if (shape.artwork) {
     ctx.drawImage(cargoSprites[shape.artwork], -w / 2, -h / 2, w, h);
   } else if (shape.id === 'flat') {
     ctx.drawImage(flatParcelTexture(shape), -w / 2, -h / 2, w, h);
@@ -131,7 +289,7 @@ export function drawParcel(ctx, shape, x, y, angle = 0, scale = 1, alpha = 1, gh
     ctx.drawImage(parcelAtlas, ...parcelRects[shape.texture || shape.id], -w / 2, -h / 2, w, h);
   }
   ctx.shadowColor = 'transparent';
-  drawCargoMark(ctx, shape, appearance.cargo);
+  if (!shaped) drawCargoMark(ctx, shape, appearance.cargo);
   if (ghost) {
     ctx.lineWidth = 1.7;
     silhouette(ctx, shape, 0, 0, 0, '#a09ae16e', '#fff8ee');
@@ -183,8 +341,49 @@ export function vehiclePreview(vehicle) {
     : { center: 180, width: vehicle.deckWidth + 32, height: vehicle.id === 'trolley' ? 124 : 110 };
 }
 
-export function drawVehicle(ctx, vehicle, appearance = loadout(vehicle?.id), pose) {
+export function drawVehicle(ctx, vehicle, appearance = loadout(vehicle?.id), pose,
+  bed = vehicle?.cargoBed, dividerX = bed?.start) {
   drawStyledVehicle(ctx, vehicle, appearance, DECK_Y, drawBaseVehicle, pose);
+  if (!bed) return;
+  if (bed.type === 'recess') {
+    const sideWidth = (vehicle.deckWidth - bed.opening) / 2;
+    ctx.fillStyle = '#634635';
+    ctx.fillRect(180 - bed.opening / 2, DECK_Y, bed.opening, 5);
+    for (const x of [180 - vehicle.deckWidth / 2, 180 + bed.opening / 2]) {
+      bedPlate(ctx, x, DECK_Y - bed.height, sideWidth, bed.height, '#bb7843', '#5b3927');
+      for (let stripe = x + 12; stripe < x + sideWidth - 4; stripe += 16)
+        line(ctx, [[stripe, DECK_Y - bed.height + 7], [stripe, DECK_Y - 4]], '#805133', 1.2);
+    }
+  } else if (bed.type === 'bin') {
+    bed.heights.forEach((height, i) => {
+      const x = i ? 180 + vehicle.deckWidth / 2 - bed.width : 180 - vehicle.deckWidth / 2;
+      bedPlate(ctx, x, DECK_Y - height, bed.width, height, '#608c65', '#284541');
+    });
+  } else if (bed.type === 'divider') {
+    line(ctx, [[bed.min, DECK_Y + 5], [bed.max, DECK_Y + 5]], '#362e25', 3);
+    for (let x = bed.min; x <= bed.max; x += 16)
+      line(ctx, [[x, DECK_Y + 4], [x, DECK_Y + 6]], '#ffdb89', 2);
+    if (dividerX != null) drawDivider(ctx, bed, dividerX);
+  }
+}
+
+function bedPlate(ctx, x, y, width, height, color, edge) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, width, height);
+  ctx.strokeStyle = edge;
+  ctx.lineWidth = 1.55;
+  ctx.strokeRect(x + 0.7, y + 0.7, width - 1.4, height - 1.4);
+  line(ctx, [[x + 1, y + 2], [x + width - 1, y + 2]], '#fff1b9', 2.4);
+}
+
+function drawDivider(ctx, bed, x) {
+  const top = DECK_Y - bed.height;
+  bedPlate(ctx, x - bed.width / 2, top, bed.width, bed.height, '#dd9450', '#56372d');
+  ctx.beginPath();
+  ctx.roundRect(x - 9, top - 3, 18, 9, 3);
+  ctx.fillStyle = '#87483b';
+  ctx.fill();
+  line(ctx, [[x - 5, top - 0.5], [x + 5, top - 0.5]], '#ffd078', 2);
 }
 
 function drawBaseVehicle(ctx, vehicle) {
@@ -372,8 +571,8 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
   function rotationGuide(game, selected) {
     const stage = getBounds();
     const point = (x, y) => worldPoint(stage.left + x, stage.top + y);
-    const preview = game.placement(selected.shape, selected.x, selected.y, selected.angle);
-    const occupied = game.cargo.map(({ body }) => body.bounds);
+    const preview = game.placement(selected.shape, selected.x, selected.y, selected.angle, selected.cargo);
+    const occupied = game.cargo.map(parcelBounds);
     occupied.push({
       min: { x: preview.x - preview.width / 2, y: preview.y - preview.height / 2 },
       max: { x: preview.x + preview.width / 2, y: preview.y + preview.height / 2 },
@@ -411,7 +610,7 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       });
     return { chip, target };
   }
-  function drawRiskNotice(notice, game) {
+  function drawRiskNotice(notice, game, y) {
     const income = notice.kind === 'income';
     const deduction = notice.kind === 'deduction' || notice.kind === 'lean-critical';
     const size = income ? 16 : 13;
@@ -425,7 +624,6 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
     const mid = (cssWidth - width) / 2;
     const stage = getBounds();
     const cargo = game.cargo;
-    const y = 56;
     const x =
       [mid, cssWidth - width - 8, 8].find((left) => {
         const points = [
@@ -437,11 +635,14 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
         const min = { x: Math.min(...points.map((p) => p.x)), y: Math.min(...points.map((p) => p.y)) };
         const max = { x: Math.max(...points.map((p) => p.x)), y: Math.max(...points.map((p) => p.y)) };
         return cargo.every(
-          ({ body: { bounds } }) =>
+          (parcel) => {
+            const bounds = parcelBounds(parcel);
+            return (
             max.x <= bounds.min.x ||
             min.x >= bounds.max.x ||
             max.y <= bounds.min.y ||
-            min.y >= bounds.max.y,
+            min.y >= bounds.max.y);
+          },
         );
       }) ?? mid;
     ctx.beginPath();
@@ -456,6 +657,27 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
     for (const [i, line] of notice.lines.entries()) {
       ctx.fillStyle = income ? '#fff0a1' : deduction && i === 0 ? '#94392e' : '#553028';
       ctx.fillText(line, x + width / 2, y + 17 + i * 20, width - 12);
+    }
+    ctx.restore();
+  }
+  function drawLandingOrder(label, hint, active) {
+    ctx.save();
+    ctx.font = '750 12px -apple-system, "PingFang SC", sans-serif';
+    const width = Math.min(cssWidth - 16, ctx.measureText(label).width + 26);
+    ctx.beginPath();
+    ctx.roundRect((cssWidth - width) / 2, FORECAST_TOP, width, hint ? 42 : 27, 13);
+    ctx.fillStyle = active ? '#174839' : '#34475e';
+    ctx.fill();
+    ctx.strokeStyle = active ? '#9ee7a8' : '#cde1f7';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = active ? '#e6ffce' : '#ecf5ff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cssWidth / 2, FORECAST_TOP + 14, width - 16);
+    if (hint) {
+      ctx.font = '650 11px -apple-system, "PingFang SC", sans-serif';
+      ctx.fillText(hint, cssWidth / 2, FORECAST_TOP + 30, width - 16);
     }
     ctx.restore();
   }
@@ -478,68 +700,58 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
     ctx.fill();
     ctx.restore();
   }
-  function spatialGuides(game) {
-    const { min, max } = game.deck.bounds;
-    const center = (min.x + max.x) / 2;
+  function drawSpeedBump(x, braked, height) {
+    const y = FLOOR_Y - 3;
     ctx.save();
-    ctx.setLineDash([3, 6]);
-    line(ctx, [[center, DECK_Y - 3], [center, DECK_Y - 98]], '#fff4cd86', 1.25);
-    ctx.setLineDash([]);
-    line(ctx, [[min.x, DECK_Y - 4], [max.x, DECK_Y - 4]], '#fff5c496', 2);
-    for (const x of [min.x, max.x]) {
-      line(ctx, [[x, DECK_Y - 2], [x, DECK_Y - 12]], '#ffebad9a', 2);
-      for (const height of [32, 64, 96])
-        line(ctx, [[x - 3, DECK_Y - height], [x + 3, DECK_Y - height]], '#fff4cd86', 1.5);
-    }
+    ctx.beginPath();
+    ctx.moveTo(x - 26, y);
+    ctx.quadraticCurveTo(x - 16, y - height, x - 9, y - height);
+    ctx.lineTo(x + 9, y - height);
+    ctx.quadraticCurveTo(x + 16, y - height, x + 26, y);
+    ctx.closePath();
+    ctx.fillStyle = '#494143';
+    ctx.fill();
+    ctx.clip();
+    for (let i = -20; i < 24; i += 15)
+      line(ctx, [[x + i - 5, y + 2], [x + i + 3, y - height - 1]], braked ? '#b6dc85' : '#f1bb4f', 7);
     ctx.restore();
   }
-  function ghost(selected) {
-    if (!selected) return;
-    const { shape, x, y, angle, visualAngle, dragging } = selected;
-    const pos = gameGetter().placement(shape, x, y, angle);
+  function drawReleaseLimit(point) {
+    const y = screenPoint(point.x, point.y).y - getBounds().top;
+    if (y < 0 || y > cssHeight) return;
     ctx.save();
-    // Keep the landing outline readable in screen pixels as a tall stack zooms out.
-    const worldPerPixel = 1 / (fit * zoom);
-    ctx.lineWidth = 2.6 * worldPerPixel;
-    if (pos.supported)
-      silhouette(ctx, shape, pos.x, pos.landingY, angle, null, '#473527aa');
-    ctx.lineWidth = 1.4 * worldPerPixel;
-    ctx.setLineDash([4 * worldPerPixel, 3 * worldPerPixel]);
-    if (pos.supported) {
-      silhouette(ctx, shape, pos.x, pos.landingY, angle, '#fff5b52a', '#fff5bfaa');
-    }
-    const start = pos.y + pos.height / 2 + 6;
-    const end = Math.min(DECK_Y + 12, pos.surface - 5);
-    if (end > start) {
-      line(
-        ctx,
-        [
-          [pos.x, start],
-          [pos.x, end],
-        ],
-        pos.supported ? '#fff9e7e6' : '#ffce8c',
-        2.2,
-      );
-      ctx.setLineDash([]);
-      line(
-        ctx,
-        [
-          [pos.x - 4, end - 5],
-          [pos.x, end],
-          [pos.x + 4, end - 5],
-        ],
-        '#fff9e7',
-        2.2,
-      );
-    }
+    ctx.setLineDash([6, 5]);
+    const guide = [[0, y], [cssWidth, y]];
+    line(ctx, guide, '#3f302965', 2.5);
+    line(ctx, guide, '#fff4d7', 1.15);
     ctx.setLineDash([]);
+    outlinedText(ctx, '可轻放到这里', cssWidth - 56, Math.min(y + 13, cssHeight - 6),
+      10, '#fff5df');
+    ctx.restore();
+  }
+  function ghost(selected, order) {
+    if (!selected || (selected.cargo && !selected.dragging)) return;
+    const { shape, x, y, angle, visualAngle, dragging } = selected;
+    const game = gameGetter();
+    const pos = game.placement(shape, x, y, angle, selected.cargo);
+    const inZone = order && pos.supported && pos.x >= order.left && pos.x <= order.right;
+    const turnNeeded = order?.upright && !isUpright(pos);
+    const aligned = inZone && !turnNeeded;
+    const join = previewJoin(game, shape, pos, angle);
+    ctx.save();
     const lift = reduced ? 1 : arrival(selected.age);
     drawParcel(ctx, shape, pos.x, pos.y, dragging ? angle : visualAngle, 0.94 + lift * 0.06, 0.9, true);
     const hintY = pos.y - pos.height / 2 - 13;
     const hintX = Math.max(86, Math.min(274, pos.x));
     if (!pos.supported) outlinedText(ctx, '小心，下面没有支撑', hintX, hintY, 10, '#ffe2aa');
-    else if (dragging) outlinedText(ctx, '松手放下', hintX, hintY, 11);
+    else if (dragging && join) outlinedText(ctx, '斜面对齐 · 放下拼平', hintX, hintY, 11, '#ffde86');
+    else if (dragging && pos.lockAligned) outlinedText(ctx, '贴准斜面脚 · 落稳 +¥30', hintX, hintY, 11, '#ffde86');
+    else if (turnNeeded && (dragging || selected.age > 0.15))
+      outlinedText(ctx, canStand(shape) ? '旋转后立着放' : '细长货物可接这单', hintX, hintY, 11, '#ffe2aa');
+    else if (dragging && aligned)
+      outlinedText(ctx, `对准了 · 落稳 +¥${order.prize}`, hintX, hintY, 11, '#c7ff9a');
     ctx.restore();
+    return dragging ? pos.guide : null;
   }
   return {
     resize,
@@ -557,16 +769,17 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       // Clamp in screen space first. At a tilt, raising the preview also changes
       // its inverse-projected X. The release and the preview use the same pose.
       const rect = getBounds();
+      const offset = selected.grabOffset ?? { x: 0, y: -44 };
       const point = clientX === undefined
         ? screenPoint(selected.x, selected.y)
-        : { x: clientX, y: clientY - 44 };
+        : { x: clientX + offset.x, y: clientY + offset.y };
       const scale = fit * zoom;
       const halfSpan = Math.max(0, cssWidth / 2 - 6 - halfWidth * scale);
       const mid = rect.left + cssWidth / 2;
       const x = Math.max(mid - halfSpan, Math.min(mid + halfSpan, point.x));
       const y = Math.max(point.y, rect.top + 49 + halfHeight * scale);
       const world = worldPoint(x, y);
-      return gameGetter().placement(shape, world.x, world.y, angle);
+      return gameGetter().placement(shape, world.x, world.y, angle, selected.cargo);
     },
     reset() {
       particles.length = 0;
@@ -589,6 +802,9 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
         for (const point of event.points) rings.push({ ...point, age: 0, support: true });
       if (event.type === 'turn' && !reduced)
         rings.push({ x: event.x, y: event.y, age: 0, turn: true });
+      const award = event.fit ?? event.landing;
+      if (award && !reduced)
+        rings.push({ x: award.x, y: award.y, age: 0, support: true });
       if (event.type === 'wobble' && !reduced) wobbles.push({ x: event.x, y: event.y, age: 0 });
       if (event.type === 'impact') {
         bump = Math.min(1.7, event.speed * 0.17);
@@ -610,6 +826,15 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
     render(dt, time, departure = 0, hint = null, notice = null) {
       const game = gameGetter(),
         selected = selectedGetter();
+      const order = game.landingOrder;
+      const fitHint = shapeFitHint(game, selected);
+      const road = game.roadProgress;
+      const landingLabel = road != null ? (game.brakedBump >= 0 ? `第${game.brakedBump + 1}坎减速 · 近路 +15%`
+        : game.canBrake ? `下一坎向${game.nextBumpSide}晃 · 可刹一次` : `发车 · ${game.route.name}`)
+        : order ? landingOrderLabel(order) : fitHint || packingHint(game, selected) || landingPreviewLabel(game.nextLandingSide);
+      const landingHint = order ? landingOrderHint(order) : '';
+      const noticeY = FORECAST_TOP + (landingHint ? 50 : landingLabel ? 36 : 0);
+      if ((order?.upright || fitHint || selected?.shape.soft) && hint?.kind === 'rotation') hint = null;
       const tilted = liveTilt();
       const holding = environment.isHolding?.() ?? selected?.dragging;
       const cargo = game.cargo;
@@ -619,22 +844,23 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
           nextSample = game.elapsed + 0.025;
         }
         lean = balance.advance(moment, dt, motionPreference?.matches ?? reduced);
-        pose = tiltPose(game.vehicle, lean.angle);
+        const physicalLean = game.cargoBed?.type === 'rocker' ? game.deckSlope * 0.42 : lean.angle;
+        pose = tiltPose(game.vehicle, physicalLean + (reduced || road == null ? 0 : game.roadTilt ?? 0));
       }
       // Use the actual visible stack and preview, avoiding the old double headroom reserve.
       const offerHeight = Math.max(0, ...game.offers.map(shape => shape.height));
       let sceneTop = game.top - Math.min(100, offerHeight + 34);
       if (selected) {
-        const preview = game.placement(selected.shape, selected.x, selected.y, selected.angle);
+        const preview = game.placement(selected.shape, selected.x, selected.y, selected.angle, selected.cargo);
         sceneTop = Math.min(
           sceneTop,
           preview.y - preview.height / 2 - 28,
         );
       }
       let reach = Math.max(94, game.vehicle.deckWidth / 2 + 20, game.vehicle.viewReach || 0);
-      for (const { body } of cargo) {
-        if (body.bounds.min.y > DECK_Y) continue;
-        const { min, max } = body.bounds;
+      for (const parcel of cargo) {
+        const { min, max } = parcelBounds(parcel);
+        if (min.y > DECK_Y) continue;
         if (!tilted) {
           reach = Math.max(reach, WIDTH / 2 - min.x, max.x - WIDTH / 2);
           continue;
@@ -675,6 +901,16 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
         shake *= Math.exp(-dt * 12);
       }
       worldTransform();
+      if (road != null && !reduced) {
+        if (game.route.bumps) {
+          const frontWheel = tiltPose(game.vehicle, 0).x;
+          game.route.bumps.forEach(({ hit }, i) => {
+            const x = frontWheel + road * 16 + (hit - game.phaseTime) * 160;
+            drawSpeedBump(x, game.brakedBump === i, i === 0 ? 10 : 17);
+          });
+        }
+        ctx.translate(road * 16, -5 * Math.sin(road * Math.PI));
+      }
       if (departure > 0) {
         const p = Math.min(1, departure);
         const distance = cssWidth / (2 * fit * zoom) + reach + 32 / (fit * zoom);
@@ -685,7 +921,6 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       ctx.translate(pose.x, pose.y);
       ctx.rotate(pose.angle);
       ctx.translate(-pose.x, -pose.y);
-      if (tilted && selected && game.phase === 'ready') spatialGuides(game);
       if (game.transportOrder?.id === 'low' && game.phase !== 'finished') {
         ctx.save();
         ctx.setLineDash([6, 5]);
@@ -697,11 +932,21 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       }
       ctx.save();
       ctx.translate(0, bob);
-      drawVehicle(ctx, game.vehicle, loadout(game.vehicle.id), pose);
+      drawVehicle(ctx, game.vehicle, loadout(game.vehicle.id), pose, game.cargoBed, null);
+      if (game.divider) {
+        const draft = environment.dividerPreview?.();
+        drawDivider(ctx, game.cargoBed, draft ?? game.divider.position.x);
+      }
       ctx.restore();
       for (const p of cargo) {
-        const { x, y, angle } = parcelPose(p);
         ctx.save();
+        if (p === selected?.cargo && selected.dragging) ctx.globalAlpha = 0.25;
+        if (p.soft) {
+          drawSack(ctx, sackOutline(p.soft.nodes));
+          ctx.restore();
+          continue;
+        }
+        const { x, y, angle } = parcelPose(p);
         ctx.translate(x, y);
         ctx.rotate(angle);
         ctx.drawImage(
@@ -713,7 +958,26 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
         );
         ctx.restore();
       }
-      ghost(selected);
+      if (order) {
+        const { left, right } = order;
+        const y = DECK_Y + 6;
+        const bracket = [[left, y - 5], [left, y], [right, y], [right, y - 5]];
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        line(ctx, bracket, '#123e31', 7);
+        line(ctx, bracket, '#adf48c', 3.5);
+      }
+      const lockX = selected ? floorLockTarget(game, selected.shape, selected.angle) : null;
+      if (lockX !== null) {
+        ctx.beginPath();
+        ctx.arc(lockX, DECK_Y + 5, 5, 0, 2 * Math.PI);
+        ctx.fillStyle = '#ffdb7e';
+        ctx.fill();
+        ctx.strokeStyle = '#723d28';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      const releaseLimit = ghost(selected, order);
       for (let i = wobbles.length - 1; i >= 0; i--) {
         const cue = wobbles[i];
         cue.age += dt;
@@ -781,18 +1045,22 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       }
       ctx.globalAlpha = 1;
       ctx.restore();
-      if (hint) {
+      if (releaseLimit) drawReleaseLimit(releaseLimit);
+      if (landingLabel && !hint) drawLandingOrder(landingLabel, landingHint, !!order);
+      if (hint && !(game.deliveryRun && (hint.kind === 'intro' || hint.kind === 'rotation'))) {
         drawOnboarding(ctx, hint, {
           width: cssWidth,
           height: cssHeight,
           deckY: screenPoint(WIDTH / 2, DECK_Y).y - getBounds().top,
           rotation: hint.kind === 'rotation' ? rotationGuide(game, selected) : null,
+          order,
+          fitHint,
           reduced: motionPreference?.matches ?? reduced,
         });
-      } else if (notice) drawRiskNotice(notice, game);
+      } else if (notice) drawRiskNotice(notice, game, noticeY);
       else if (tilted && !holding && game.phase === 'ready') {
         const cue = balanceNotice(lean.level, lean.angle);
-        if (cue) drawRiskNotice(cue, game);
+        if (cue) drawRiskNotice(cue, game, noticeY);
       }
       bump *= Math.exp(-dt * 6);
     },

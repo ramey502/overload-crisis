@@ -1,7 +1,66 @@
 import { SHAPES } from './shapes.mjs';
+import { SACK_FIT_PRIZE } from './shape-fits.mjs';
 
 const byId = new Map(SHAPES.map((shape) => [shape.id, shape]));
 export const freight = (id) => byId.get(id);
+
+const dailyManifests = [
+  [['square', 'stool'], ['small', 'hammer'], ['sack', 'pot'], ['basket', 'spool'], ['hex', 'toolbox'], ['long', 'ballast']],
+  [['square', 'basket'], ['small', 'pot'], ['sack', 'hammer'], ['stool', 'spool'], ['hex', 'ballast'], ['long', 'toolbox']],
+  [['square', 'stool'], ['small', 'tall'], ['sack', 'pot'], ['basket', 'hammer'], ['hex', 'spool'], ['long', 'toolbox']],
+];
+
+export function dailyFreight(seed) {
+  return dailyManifests[seed % dailyManifests.length].map(pair => pair.map(freight));
+}
+
+export const dailyFreightCeiling = Math.max(...dailyManifests.flat(2).map(id =>
+  freight(id).value + (id === 'sack' ? SACK_FIT_PRIZE : 0)));
+
+export function geometryPair(round, pair) {
+  if (round === 1) return [freight('wedge'), freight('hex')];
+  const special = ['wedge', 'wedge', 'hex', 'hammer', 'spool'][round % 7];
+  return special ? [freight(special), pair[0]] : pair;
+}
+
+const bulkyOpeners = ['pot', 'tall', 'hammer'].map(freight);
+const fitFreight = ['sack', 'stool', 'hex', 'hammer', 'spool', 'basket'].map(freight);
+export const packingFreight = [...new Set([...fitFreight, ...bulkyOpeners, freight('small')])];
+
+const truckOpenings = {
+  flatbed: [['small', 'long'], ['long', 'basket']],
+  tricycle: [['square', 'spool'], ['small', 'pot']],
+  shortbed: [['hex', 'long'], ['small', 'hammer']],
+};
+
+export function packingPair(round, seed, pair, vehicle) {
+  const opening = truckOpenings[vehicle.id]?.[round];
+  if (opening) return opening.map(freight);
+  if (round === 0) return [freight('square'), pair.find(shape => shape.id !== 'square')];
+  if (round === 1) return [freight('small'), bulkyOpeners[seed % bulkyOpeners.length]];
+  if (round === 2) return [freight('sack'), bulkyOpeners[(seed + 1) % bulkyOpeners.length]];
+  if (round === 3) return [freight('long'), freight('stool')];
+  if (round === 4) return [freight('hex'), freight('spool')];
+  if (round % 3 === 0 || pair.some(shape => shape.rare)) return pair;
+  const item = fitFreight[(seed + Math.floor(round * 2 / 3)) % fitFreight.length];
+  const other = pair.find(shape => shape !== item);
+  return seed % 2 ? [item, other] : [other, item];
+}
+
+export function packingHint(game, selection) {
+  if (!game.deliveryRun || game.phase !== 'ready') return '';
+  if (selection?.cargo && !game.movedCargo) return '抽走支撑，上面的货会跟着动';
+  if (selection?.shape.soft) return `麻袋从缝上方放下，卡住两侧 +¥${SACK_FIT_PRIZE}`;
+  if (!selection && !game.placed) {
+    const tip = { rocker: '窄车会往较重的一侧倾', recess: '小件放槽里，长件搭两边',
+      bin: '用两侧高挡边兜住货', divider: '拖动橙色挡板，给货物分舱' }[game.cargoBed?.type];
+    if (tip) return tip;
+  }
+  if (!selection && game.placed === 2 && game.cargo.length === 2 && !game.movedCargo)
+    return '车上的货也能拖动';
+  const next = game.nextOffers.map(shape => shape.name);
+  return next.length ? `下一轮 · ${next.join(' / ')}` : '';
+}
 
 const profiles = {
   trolley: {
@@ -56,7 +115,7 @@ const classicFreeV2 = {
 };
 
 export function expandedSupply(vehicle, seed, shuffle, saferDraw, random, version = 1) {
-  const profile = version === 2 && vehicle.id === 'trolley' ? classicFreeV2 : loadingProfile(vehicle);
+  const profile = version >= 2 && vehicle.id === 'trolley' ? classicFreeV2 : loadingProfile(vehicle);
   const safe = profile.safe.map(freight);
   const specials = profile.specials.map(freight);
   const palettes = {

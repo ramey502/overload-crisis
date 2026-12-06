@@ -1,15 +1,12 @@
 import { button, contain, roundBox, text } from '../minigame/draw.mjs';
-import { pictogram, pill as smallButton, wash } from './p3-panel-art.mjs';
+import { pill as smallButton } from './p3-panel-art.mjs';
 import { drawVehicle, vehiclePreview } from './art.mjs';
-import { drawCosmeticPreview } from './cosmetic-art.mjs';
-import { SHAPES } from './shapes.mjs';
-import { tabs } from './station.mjs';
 
 const W = 360;
 const ink = '#562f21',
   muted = '#865d40',
   cream = '#fff3d4';
-export function createStationView(nav, art, inventory, sound) {
+export function createStationView(nav, art, inventory) {
   let controls = [],
     offset = 0,
     limit = 0,
@@ -24,20 +21,22 @@ export function createStationView(nav, art, inventory, sound) {
       H = height / scale;
     const top = (insets.top || 0) / scale + 8,
       bottom = H - (insets.bottom || 0) / scale;
+    const delivery = nav.modal?.kind === 'delivery';
     controls = [];
     ctx.save();
-    ctx.fillStyle = '#eacb95';
-    ctx.fillRect(0, 0, width, height);
+    if (nav.overlaysClassic) {
+      if (!insets.preserveScene) ctx.clearRect(0, 0, width, height);
+    } else {
+      ctx.fillStyle = '#eacb95';
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.translate(left, 0);
     ctx.scale(scale, scale);
-    const k = Math.max(W / art.yard.width, H / art.yard.height);
-    ctx.drawImage(
-      art.yard,
-      (W - art.yard.width * k) / 2,
-      (H - art.yard.height * k) / 2,
-      art.yard.width * k,
-      art.yard.height * k,
-    );
+    if (!nav.overlaysClassic) {
+      const k = Math.max(W / art.yard.width, H / art.yard.height);
+      ctx.drawImage(art.yard, (W - art.yard.width * k) / 2, (H - art.yard.height * k) / 2,
+        art.yard.width * k, art.yard.height * k);
+    }
     const hit = (label, x, y, w, h, action) => {
       if (h > 0)
         controls.push({
@@ -50,7 +49,7 @@ export function createStationView(nav, art, inventory, sound) {
         });
     };
     const pill = (label, x, y, w, h, run, primary = false) => {
-      if (!primary && w < 90) smallButton(ctx, x, y, w, h - 3, label);
+      if (!primary && w < 90) smallButton(ctx, x, y, w, h, label);
       else
         button(
           ctx,
@@ -69,9 +68,29 @@ export function createStationView(nav, art, inventory, sound) {
       ctx.restore();
       return;
     }
+    if (delivery) {
+      const { title, body, actions } = nav.modal;
+      const y = bottom - 189;
+      ctx.fillStyle = '#33231850';
+      ctx.fillRect(-left / scale, 0, width / scale, H);
+      roundBox(ctx, 11, y, 338, 181, 18, cream, '#955729');
+      text(ctx, title, 180, y + 21, 19, ink, 'center');
+      text(ctx, body, 180, y + 43, 12, muted, 'center');
+      actions.slice(0, 2).forEach((a, i) => {
+        const x = 24 + i * 159, mid = x + 77;
+        roundBox(ctx, x, y + 57, 154, 72, 12, i ? '#ffe0b3' : '#fff9e9', '#a96a3a');
+        text(ctx, a.name, mid, y + 74, 15, ink, 'center');
+        text(ctx, a.quote, mid, y + 94, 16, '#823925', 'center');
+        text(ctx, a.detail, mid, y + 114, 11, muted, 'center', false, 140);
+        hit(`${a.label}，${a.detail}`, x, y + 57, 154, 72, a.run);
+      });
+      pill(actions[2].label, 91, y + 132, 178, 44, actions[2].run);
+      ctx.restore();
+      return;
+    }
     if (nav.modal) {
       ctx.fillStyle = '#39281fa8';
-      ctx.fillRect(0, 0, W, H);
+      ctx.fillRect(-left / scale, 0, width / scale, H);
       const { title, body, actions } = nav.modal,
         h = 86 + actions.length * 49 + (body ? 24 : 0);
       const y = top + (bottom - top - h) / 2;
@@ -79,166 +98,101 @@ export function createStationView(nav, art, inventory, sound) {
       text(ctx, title, 180, y + 31, 21, ink, 'center', false, 277);
       if (body) text(ctx, body, 180, y + 62, 13, muted, 'center');
       actions.forEach((a, i) =>
-        pill(a.label, 52, y + 55 + (body ? 24 : 0) + i * 49, 256, 43, a.run, i === 0),
+        pill(a.label, 52, y + 55 + (body ? 24 : 0) + i * 49, 256, 44, a.run, i === 0),
       );
       ctx.restore();
       return;
     }
-    const home = nav.page === 'home',
-      m = nav.model();
-    const footer = bottom - 64;
-    const contentTop = home ? top + 65 : top + 101;
-    if (home) {
-      contain(ctx, art.logo, { x: 10, y: top, width: 188, height: 60 });
-      pill('设置', 290, top + 8, 62, 38, nav.settings);
-      pill(sound.enabled ? '音效开' : '音效关', 218, top + 8, 67, 38, () => sound.toggle());
+    const m = nav.model();
+    if (m.homeActions) {
+      limit = 0;
+      contain(ctx, art.logo, { x: 46, y: top + 16, width: 268, height: 83 });
+      const [start, garage, more] = m.homeActions;
+      const buttonsY = bottom - 119;
+      const v = vehiclePreview(m.hero);
+      const zoom = Math.min(258 / v.width, Math.max(100, buttonsY - top - 133) / v.height, 1.85);
+      const vehicleY = Math.min(buttonsY - 44, Math.max(top + 214, H * 0.64));
+      ctx.save();
+      ctx.translate(180, vehicleY);
+      ctx.scale(zoom, zoom);
+      ctx.translate(-v.center, -462);
+      drawVehicle(ctx, m.hero, inventory.equipped(m.hero.id));
+      ctx.restore();
+      const labelY = Math.min(buttonsY - 31, vehicleY + 17);
+      roundBox(ctx, 100, labelY, 160, 25, 12, '#62412bef');
+      text(ctx, m.title, 180, labelY + 12, 13, '#fff1c9', 'center');
+      pill(start.label, 28, buttonsY, 304, 54, start.run, true);
+      pill(garage.label, 28, buttonsY + 59, 148, 44, garage.run);
+      pill(more.label, 184, buttonsY + 59, 148, 44, more.run);
     } else {
-      pill('返回', 9, top + 1, 66, 36, nav.back);
-      contain(ctx, art.logo, { x: 226, y: top - 3, width: 125, height: 42 });
-      roundBox(ctx, 9, top + 46, 342, 52, 12, '#fff1d8f7', '#ad753e');
-      text(ctx, m.title, 22, top + 64, 20, ink);
-      text(
-        ctx,
-        m.description ||
-          {
-            garage: '当前车辆与解锁进度',
-            'challenge-hub': '选择一张搬运单',
-            'activity-hub': '本期任务与奖励',
-          }[nav.page] ||
-          '搬运站',
-        22,
-        top + 85,
-        12,
-        muted,
-        'left',
-        false,
-        324,
-      );
-    }
-    const low = footer - 6,
-      viewH = low - contentTop;
-    const heroH = m.hero ? (home ? Math.max(160, viewH - 215) : 127) : 0;
-    const rowH = (a) => (a.vehicle ? 94 : a.reward ? 88 : a.primary ? 55 : a.detail ? 60 : 44);
-    const contentH = heroH + (heroH ? 8 : 0) + m.list.reduce((n, a) => n + rowH(a) + 7, 0);
-    limit = Math.max(0, contentH - viewH);
-    offset = Math.min(offset, limit);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, contentTop, W, viewH);
-    ctx.clip();
-    let y = contentTop - offset;
-    if (m.hero) {
-      if (home) {
-        const v = vehiclePreview(m.hero),
-          zoom = Math.min(270 / v.width, (heroH - 45) / v.height, 1.7);
-        ctx.save();
-        ctx.translate(180, y + heroH - 28);
-        ctx.scale(zoom, zoom);
-        ctx.translate(-v.center, -462);
-        drawVehicle(ctx, m.hero, inventory.equipped(m.hero.id));
-        ctx.restore();
-        roundBox(ctx, 72, y + heroH - 28, 216, 26, 12, '#62412bef');
-        text(
-          ctx,
-          m.title + ' · ' + m.description,
-          180,
-          y + heroH - 15,
-          12,
-          '#fff1c9',
-          'center',
-          false,
-          201,
-        );
-      } else {
-        drawCosmeticPreview(
-          ctx,
-          { x: 11, y, w: 338, h: heroH },
-          { vehicle: m.hero, shape: SHAPES[0], art, inventory, cosmeticId: m.skin },
-        );
-      }
-      y += heroH + 8;
-    }
-    for (const a of m.list) {
-      const h = rowH(a);
-      if (y + h > contentTop && y < low) {
-        if (a.primary)
-          button(
-            ctx,
-            art.primary,
-            { x: 17, y, width: 326, height: h, right: 343 },
-            a.label,
-            false,
-            false,
-            true,
-          );
-        else {
-          roundBox(ctx, 11, y + 2, 338, h - 2, 11, '#b08051');
-          roundBox(
-            ctx,
-            11,
-            y,
-            338,
-            h - 3,
-            11,
-            wash(ctx, y, h, '#fff8e5', '#ffe8be'),
-            '#b6854c',
-            1.4,
-          );
-          let x = 25;
-          if (a.vehicle) {
-            const v = vehiclePreview(a.vehicle),
-              z = Math.min(111 / v.width, 65 / v.height);
-            ctx.save();
-            ctx.translate(77, y + h / 2);
-            ctx.scale(z, z);
-            ctx.translate(-v.center, -410);
-            drawVehicle(ctx, a.vehicle, inventory.equipped(a.vehicle.id));
-            ctx.restore();
-            x = 148;
-          } else if (a.icon) {
-            pictogram(ctx, a.icon, 22, y + (h - 31) / 2, 31);
-            x = 65;
+      pill('返回', 11, top, 68, 44, nav.back);
+      roundBox(ctx, 88, top, 184, 44, 12, '#fff3daf2');
+      text(ctx, m.title, 180, top + 22, 20, ink, 'center', false, 172);
+      if (m.description)
+        text(ctx, m.description, 180, top + 57, 12, '#462919', 'center', false, 320);
+      const contentTop = top + (m.description ? 72 : 53);
+      const low = bottom - 9;
+      const viewH = low - contentTop;
+      const rowH = a => a.vehicle ? 74 : a.reward ? 84 : a.primary ? 54 : a.detail ? 55 : 47;
+      const contentH = m.list.reduce((n, a) => n + rowH(a), 0);
+      limit = Math.max(0, contentH - viewH);
+      offset = Math.min(offset, limit);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, contentTop, W, viewH);
+      ctx.clip();
+      if (m.list.length)
+        roundBox(ctx, 11, contentTop - offset, 338, contentH, 14, '#fff3da', '#9f6d44');
+      let y = contentTop - offset;
+      for (const [i, a] of m.list.entries()) {
+        const h = rowH(a);
+        if (y + h > contentTop && y < low) {
+          if (i > 0) {
+            ctx.fillStyle = '#d9bc93';
+            ctx.fillRect(23, y, 314, 1);
           }
-          text(
-            ctx,
-            a.label,
-            x,
-            y + (a.vehicle ? 32 : a.detail ? 20 : h / 2),
-            a.detail ? 16 : 14,
-            ink,
-            'left',
-            false,
-            326 - x,
-          );
-          if (a.detail)
-            text(ctx, a.detail, x, y + (a.vehicle ? 57 : 41), 12, muted, 'left', false, 323 - x);
-          if (a.reward) {
-            roundBox(ctx, x, y + 53, 300, 25, 7, a.run ? '#f6cd76' : '#f0e0bb');
-            text(ctx, a.reward, x + 10, y + 65, 12, a.run ? '#773d15' : muted);
+          if (a.primary) {
+            button(ctx, art.primary, { x: 17, y: y + 3, width: 326, height: h - 6, right: 343 },
+              a.label, false, false, true);
+          } else {
+            let x = 26;
+            if (a.vehicle) {
+              const v = vehiclePreview(a.vehicle);
+              const z = Math.min(104 / v.width, 50 / v.height);
+              ctx.save();
+              ctx.translate(74, y + h / 2);
+              ctx.scale(z, z);
+              ctx.translate(-v.center, -410);
+              drawVehicle(ctx, a.vehicle, inventory.equipped(a.vehicle.id));
+              ctx.restore();
+              x = 136;
+            }
+            const labelY = a.reward ? y + 16 : a.detail ? y + h / 2 - 9 : y + h / 2;
+            text(ctx, a.label, x, labelY, 16, ink, 'left', false, 304 - x);
+            if (a.detail)
+              text(ctx, a.detail, x, labelY + 21, 12, muted, 'left', false, 307 - x);
+            if (a.reward) {
+              roundBox(ctx, x, y + 51, 300, 25, 7, a.run ? '#f6cd76' : '#f0e0bb');
+              text(ctx, a.reward, x + 10, y + 63, 12, a.run ? '#773d15' : muted);
+            } else if (a.run) text(ctx, '›', 330, y + h / 2, 21, '#956139', 'center');
           }
-          if (a.run) text(ctx, '›', 333, y + h / 2, 20, '#956139', 'center');
-        }
-        if (a.run) {
           const start = Math.max(y, contentTop);
-          hit(a.controlLabel ?? a.label, 11, start, 338, Math.min(y + h, low) - start, a.run);
+          const visible = Math.min(y + h, low) - start;
+          if (a.run && visible >= Math.min(44, h))
+            hit(a.controlLabel ?? a.label, 11, start, 338, visible, a.run);
         }
+        y += h;
       }
-      y += h + 7;
+      ctx.restore();
+      if (limit > 0) {
+        const thumb = Math.max(24, viewH * viewH / contentH);
+        roundBox(ctx, 353, contentTop + (viewH - thumb) * offset / limit, 3, thumb, 2, '#896448');
+      }
     }
-    ctx.restore();
-    roundBox(ctx, 6, footer, 348, 57, 14, '#ffecc9', '#935b32');
-    tabs.forEach(([id, label], i) => {
-      const x = 9 + i * 86,
-        active = id === nav.section;
-      if (active) roundBox(ctx, x, footer + 4, 84, 49, 11, '#89502d');
-      pictogram(ctx, ['event', 'weekly', 'cargo', 'daily'][i], x + 32, footer + 6, 21);
-      text(ctx, label, x + 42, footer + 39, 14, active ? '#fff6dc' : ink, 'center');
-      hit(label, x, footer + 2, 84, 52, () => nav.tab(id));
-    });
     if (nav.notice) {
       const w = Math.min(336, ctx.measureText(nav.notice).width + 30);
-      roundBox(ctx, (W - w) / 2, footer - 31, w, 27, 10, '#5e4129');
-      text(ctx, nav.notice, W / 2, footer - 17, 13, '#fff6df', 'center', false, w - 12);
+      roundBox(ctx, (W - w) / 2, bottom - 32, w, 27, 10, '#5e4129');
+      text(ctx, nav.notice, W / 2, bottom - 18, 13, '#fff6df', 'center', false, w - 12);
     }
     ctx.restore();
   }

@@ -1,3 +1,10 @@
+import { sackGeometry, sackOutline, sackPose } from './soft-freight.mjs';
+
+const circle = (radius) => Array.from({ length: 24 }, (_, index) => {
+  const angle = ((index + 0.5) * Math.PI) / 12;
+  return [radius * Math.cos(angle), radius * Math.sin(angle)];
+});
+
 export const SHAPES = [
   {
     id: 'square',
@@ -234,6 +241,71 @@ export const SHAPES = [
       ],
     ],
   },
+  {
+    id: 'wedge',
+    name: '三角门挡',
+    width: 46,
+    height: 16,
+    mass: 0.85,
+    value: 12,
+    color: '#dc9146',
+    tape: '#ffe0a2',
+    friction: 0.95,
+    restitution: 0.025,
+    geometry: [[[-23, -8], [23, 7], [23, 8], [-23, 8]]],
+  },
+  {
+    id: 'hex',
+    name: '六角茶罐',
+    width: 38,
+    height: 34,
+    mass: 1.1,
+    value: 15,
+    color: '#527b63',
+    tape: '#d9e5bc',
+    friction: 0.65,
+    restitution: 0.07,
+    geometry: [[[-11, -17], [11, -17], [19, 0], [11, 17], [-11, 17], [-19, 0]]],
+  },
+  {
+    id: 'hammer',
+    name: '橡胶锤',
+    width: 88,
+    height: 38,
+    mass: 2.45,
+    value: 24,
+    color: '#e3a04e',
+    tape: '#f4cca1',
+    friction: 0.84,
+    restitution: 0.035,
+    partDensity: [0.00045, 0.0017],
+    geometry: [
+      [[-44, -2], [-40, -5], [28, -5], [28, 5], [-40, 5], [-44, 2]],
+      [[23, -14], [28, -19], [39, -19], [44, -15], [44, 15], [39, 19], [28, 19], [23, 14]],
+    ],
+    outline: [
+      [-44, -2], [-40, -5], [23, -5], [23, -14], [28, -19], [39, -19], [44, -15],
+      [44, 15], [39, 19], [28, 19], [23, 14], [23, 5], [-40, 5], [-44, 2],
+    ],
+  },
+  {
+    id: 'spool',
+    name: '圆形线轴',
+    width: 62,
+    height: 62,
+    mass: 2.7,
+    value: 22,
+    color: '#b78349',
+    tape: '#f5dba2',
+    friction: 0.34,
+    restitution: 0.045,
+    geometry: [circle(31)],
+  },
+  {
+    id: 'sack', name: '半袋豆子', width: 100, height: 58, mass: 5.6, value: 14,
+    color: '#bb915f', tape: '#f2ce91', soft: true,
+    geometry: sackGeometry, outline: sackOutline(),
+  },
 ];
 
 export const MIN_FREIGHT = Math.min(...SHAPES.map((s) => s.value));
@@ -299,8 +371,20 @@ export function localPolygons(shape) {
 }
 
 export const partsOf = (body) => (body.parts.length > 1 ? body.parts.slice(1) : [body]);
+
+export function parcelDimensions(shape, angle) {
+  const c = Math.abs(Math.cos(angle)), s = Math.abs(Math.sin(angle));
+  return { width: c * shape.width + s * shape.height, height: s * shape.width + c * shape.height };
+}
+
+export const isUpright = ({ width, height }) => height >= width * 1.25;
+export const canStand = ({ width, height }) => isUpright({ width, height }) ||
+  isUpright({ width: height, height: width });
+export const parcelFreight = (parcel) => parcel.shape.value + (parcel.landingBonus ?? 0) + (parcel.fitBonus ?? 0);
+
 // Physics rotates around mass centre; sprites and the held preview use the outline centre.
 export function parcelPose(parcel) {
+  if (parcel.soft) return sackPose(parcel.soft);
   const { body } = parcel,
     offset = body.plugin.artOffset || { x: 0, y: 0 };
   const c = Math.cos(body.angle),
@@ -309,6 +393,17 @@ export function parcelPose(parcel) {
     x: body.position.x + offset.x * c - offset.y * s,
     y: body.position.y + offset.x * s + offset.y * c,
     angle: body.angle,
+  };
+}
+
+export const parcelParts = (parcel) => parcel.soft?.nodes ?? partsOf(parcel.body);
+
+export function parcelBounds(parcel) {
+  if (!parcel.soft) return parcel.body.bounds;
+  const nodes = parcel.soft.nodes;
+  return {
+    min: { x: Math.min(...nodes.map(b => b.bounds.min.x)), y: Math.min(...nodes.map(b => b.bounds.min.y)) },
+    max: { x: Math.max(...nodes.map(b => b.bounds.max.x)), y: Math.max(...nodes.map(b => b.bounds.max.y)) },
   };
 }
 export function createParcelBody(Matter, shape, x, y, angle) {
@@ -321,10 +416,12 @@ export function createParcelBody(Matter, shape, x, y, angle) {
     sleepThreshold: 55,
     label: 'parcel',
   };
-  const pieces = shape.geometry?.map((points) => {
+  const pieces = shape.geometry?.map((points, index) => {
     const vertices = points.map(([x, y]) => ({ x, y })),
       centre = Matter.Vertices.centre(vertices);
-    return Bodies.fromVertices(centre.x, centre.y, [vertices], options);
+    const piece = Bodies.fromVertices(centre.x, centre.y, [vertices], options);
+    if (shape.partDensity) Body.setDensity(piece, shape.partDensity[index]);
+    return piece;
   });
   const body = pieces
     ? pieces.length === 1
@@ -367,40 +464,62 @@ export function createParcelBody(Matter, shape, x, y, angle) {
 // First contact during a vertical fall against the actual tilted parcel surfaces.
 // Use each real convex part, so a stool can straddle a small parcel through its open legs.
 function firstContact(moving, obstacle) {
-  let enter = -Infinity,
-    exit = Infinity;
+  let enter = -Infinity, exit = Infinity;
+  let normalX, normalY, plane;
   for (const polygon of [moving, obstacle])
     for (let i = 0; i < polygon.length; i++) {
-      const a = polygon[i],
-        b = polygon[(i + 1) % polygon.length];
-      const nx = -(b.y - a.y),
-        ny = b.x - a.x;
-      const projection = (vertices) => vertices.map((v) => v.x * nx + v.y * ny);
-      const p = projection(moving),
-        q = projection(obstacle);
-      const low = Math.min(...q) - Math.max(...p),
-        high = Math.max(...q) - Math.min(...p);
+      const a = polygon[i], b = polygon[(i + 1) % polygon.length];
+      const nx = -(b.y - a.y), ny = b.x - a.x;
+      const projection = vertices => vertices.map(v => v.x * nx + v.y * ny);
+      const p = projection(moving), q = projection(obstacle);
+      const qMin = Math.min(...q), qMax = Math.max(...q);
+      const low = qMin - Math.max(...p), high = qMax - Math.min(...p);
       if (Math.abs(ny) < 1e-8) {
-        if (low >= -1e-7 || high <= 1e-7) return Infinity;
+        if (low >= -1e-7 || high <= 1e-7) return null;
         continue;
       }
-      const t1 = low / ny,
-        t2 = high / ny;
-      enter = Math.max(enter, Math.min(t1, t2));
+      const t1 = low / ny, t2 = high / ny;
+      const time = Math.min(t1, t2);
+      if (time > enter) {
+        enter = time;
+        normalX = nx;
+        normalY = ny;
+        plane = ny > 0 ? qMin : qMax;
+      }
       exit = Math.min(exit, Math.max(t1, t2));
-      if (enter > exit) return Infinity;
+      if (enter > exit) return null;
     }
-  return enter;
+  return { y: enter, normalX, normalY, plane, moving, obstacle };
 }
-export function landingHeight(shape, x, angle, obstacles) {
-  const c = Math.cos(angle),
-    s = Math.sin(angle);
-  const polygons = localPolygons(shape).map((vertices) =>
+
+function contactEdge({ y, normalX, normalY, plane, moving, obstacle }) {
+  // The axis that stops the descent can be at the handle of an overhanging hammer.
+  const tolerance = 1e-6 * Math.hypot(normalX, normalY);
+  const face = (vertices, lift) => vertices
+    .filter(v => Math.abs(v.x * normalX + (v.y + lift) * normalY - plane) <= tolerance)
+    .map(v => v.x);
+  const a = face(moving, y), b = face(obstacle, 0);
+  const left = Math.max(Math.min(...a), Math.min(...b));
+  const right = Math.min(Math.max(...a), Math.max(...b));
+  const x = (left + right) / 2;
+  return { x, y: (plane - normalX * x) / normalY };
+}
+
+export function landingGeometry(shape, x, angle, obstacles) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  const polygons = localPolygons(shape).map(vertices =>
     vertices.map(({ x: px, y: py }) => ({ x: x + px * c - py * s, y: px * s + py * c })),
   );
-  let landing = Infinity;
-  for (const vertices of polygons)
-    for (const obstacle of obstacles)
-      landing = Math.min(landing, firstContact(vertices, obstacle.vertices));
-  return landing;
+  let contact = null;
+  let bottom = -Infinity;
+  for (const vertices of polygons) {
+    for (const vertex of vertices) {
+      bottom = Math.max(bottom, vertex.y);
+    }
+    for (const obstacle of obstacles) {
+      const candidate = firstContact(vertices, obstacle.vertices);
+      if (candidate && (!contact || candidate.y < contact.y)) contact = candidate;
+    }
+  }
+  return { landing: contact?.y ?? Infinity, edge: contact && contactEdge(contact), bottom };
 }

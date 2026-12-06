@@ -86,7 +86,7 @@ export function button(ctx, image, r, label, pressed, disabled, primary = true) 
     ctx,
     label,
     r.x + r.width / 2,
-    r.y + r.height / 2 - 3,
+    r.y + r.height / 2,
     primary ? (label.length > 3 ? 20 : 24) : 14,
     primary ? '#fff2cf' : '#653124',
     'center',
