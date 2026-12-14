@@ -8,14 +8,18 @@ export const newRunId = () =>
   `${Date.now().toString(36)}-${(++sequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 export function canUseVehicle(career, id) {
   const vehicle = VEHICLES.find((v) => v.id === id);
-  return !!vehicle && career.total >= (vehicle.unlockAt || 0);
+  return (
+    !!vehicle &&
+    (career.total >= (vehicle.unlockAt || 0) ||
+      (career.rescueStars ?? 0) >= (vehicle.rescueGoal ?? Infinity))
+  );
 }
 export function availableSetup(career, options = {}) {
   const { scene, vehicle } = runSetup(options);
   return { scene: scene.id, vehicle: canUseVehicle(career, vehicle.id) ? vehicle.id : 'trolley' };
 }
 export function careerGoal(career) {
-  const vehicle = VEHICLES.find((v) => (v.unlockAt || 0) > career.total);
+  const vehicle = VEHICLES.find((v) => !canUseVehicle(career, v.id));
   return vehicle
     ? {
         vehicle,
@@ -24,7 +28,7 @@ export function careerGoal(career) {
       }
     : { vehicle: null, remaining: 0, ratio: 1 };
 }
-export function normalizeCareer(raw) {
+export function normalizeCareer(raw, rescueStars = 0) {
   const data = raw && typeof raw === 'object' && raw.version === 1 ? raw : {};
   const state = {
     version: 1,
@@ -35,6 +39,7 @@ export function normalizeCareer(raw) {
       : [],
     preferred: { scene: 'warehouse', vehicle: 'trolley' },
   };
+  if (rescueStars) state.rescueStars = rescueStars;
   state.preferred = availableSetup(state, data.preferred || {});
   return state;
 }
@@ -52,23 +57,28 @@ function applyPending(base, pending, preferred) {
 }
 
 // The whole progression record is one write. Retrying failed writes replays only unpaid runs.
-export function createCareer(storage) {
+export function createCareer(storage, rescue) {
+  // Read the validated puzzle book before validating the preferred vehicle.
+  // A rescue unlock must never create freight income or a second star ledger.
+  const read = () => normalizeCareer(storage.read(), rescue?.total);
   let base = normalizeCareer(),
     saved = true,
     preferred = null;
   const pending = new Map();
   try {
-    base = normalizeCareer(storage.read());
+    base = read();
   } catch {
     saved = false;
   }
-  const snapshot = () => applyPending(base, pending, preferred);
+  const snapshot = () =>
+    applyPending(rescue ? { ...base, rescueStars: rescue.total } : base, pending, preferred);
   const flush = () => {
     try {
-      const latest = normalizeCareer(storage.read());
+      const latest = read();
       if (latest.runs >= base.runs && latest.total >= base.total) base = latest;
-      const next = applyPending(base, pending, preferred);
-      storage.write(next);
+      const next = snapshot();
+      const { rescueStars, ...record } = next;
+      storage.write(record);
       base = next;
       pending.clear();
       preferred = null;
@@ -79,6 +89,7 @@ export function createCareer(storage) {
     return saved;
   };
   return {
+    rescue,
     get snapshot() {
       return snapshot();
     },
@@ -94,7 +105,7 @@ export function createCareer(storage) {
       flush();
       const after = snapshot();
       const newVehicles = VEHICLES.filter(
-        (v) => v.unlockAt > before.total && v.unlockAt <= after.total,
+        (v) => !canUseVehicle(before, v.id) && canUseVehicle(after, v.id),
       );
       const newVehicle = newVehicles.at(-1) || null;
       return { added: after.total - before.total, before, after, newVehicle, newVehicles, saved };

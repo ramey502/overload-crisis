@@ -193,7 +193,7 @@ export function createLiveOps({
     return true;
   }
   function settlementMetrics(game, skillId, skillResult) {
-    const delivered = game.cargo.filter((p) => p.secured).length;
+    const delivered = game.delivered ?? game.cargo.filter((p) => p.secured).length;
     const clean = delivered > 0 && !game.lost;
     return {
       runs: 1,

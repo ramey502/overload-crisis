@@ -1,3 +1,5 @@
+import { shopProgress, canPickShop, canCloseShop } from '../src/shops.mjs';
+import { drawBundleShelf } from '../src/bundle-shelf.mjs';
 import { renderChallengeCenter } from './challenge-view.mjs';
 import { arrival } from '../src/interaction.mjs';
 import { drawChoiceInRect, drawParcel, drawSack, drawVehicle, vehiclePreview } from '../src/art.mjs';
@@ -14,6 +16,7 @@ import { masteryCaption, shortMasteryTarget, vehicleMastery } from '../src/vehic
 import { drawMasteryStars } from '../src/vehicle-stars.mjs';
 import { drawSkillIllustration } from '../src/skill-art.mjs';
 import { loadingProfile } from '../src/loading-freight.mjs';
+import { bundleTrait, restockChoices } from '../src/bundles.mjs';
 
 import { resolveYard } from '../src/cosmetic-art.mjs';
 
@@ -87,11 +90,13 @@ export function createView(platform, art) {
     const midY = r.y + r.height / 2;
     const traitWidth = r.width - 48;
     price(freight.value, r.x + 22, midY, small);
-    roundBox(ctx, r.x + 48, midY - 11, traitWidth, 22, 5, '#fff3d4', '#ab754b', 1);
+    const shipping = /发货|凑成|新款/.test(freight.label);
+    roundBox(ctx, r.x + 48, midY - 11, traitWidth, 22, 5,
+      shipping ? '#dff8d5' : '#fff3d4', shipping ? '#3b855f' : '#ab754b', 1);
     const center = r.x + 48 + traitWidth / 2;
     text(ctx, freight.name, center, midY - 5, small ? 10 : 11, '#553028', 'center', false, traitWidth - 5);
     text(ctx, upright ? '可竖装' : freight.label, center, midY + 6, 10,
-      upright ? '#276347' : '#795636', 'center', false, traitWidth - 5);
+      upright || shipping ? '#276347' : '#795636', 'center', false, traitWidth - 5);
   }
   function soundIcon(r, on, pressed) {
     ctx.save();
@@ -151,18 +156,19 @@ export function createView(platform, art) {
     if (app.station) {
       const main = controls.restart;
       const at = (fraction) => r.y + (main.y - r.y) * fraction;
-      text(ctx, g.reason === 'loss' ? '这车先到这里' : '完成搬运', rx, at(0.16), 24, '#4b2025');
-      text(ctx, checkoutSubtitle(g), rx, at(0.3), 11, '#906748', 'left', false, rr - rx);
+      text(ctx, g.bundle?.title ?? (g.reason === 'loss' ? '这车先到这里' : '完成搬运'), rx, at(0.16), 24, '#4b2025');
+      text(ctx, g.bundle?.subtitle ?? checkoutSubtitle(g), rx, at(0.3), 11, '#906748', 'left', false, rr - rx);
       roundBox(ctx, rx, at(0.4), rr - rx, (main.y - r.y) * 0.29, 10, '#f8e3b6');
       text(ctx, '本车实收', rx + 11, at(0.54), 12, '#4b2025');
       text(ctx, `¥${g.score}`, rr - 11, at(0.54), 36, '#c14d24', 'right', false, rr - rx - 84);
       text(ctx, `送达 ${g.delivered} 件` + (g.lost ? ` · 掉落 ${g.lost} 件` : ''), rx, at(0.76), 12, '#63402f');
-      const objective = g.order ?? g.liveObjective;
-      const message = !app.career.saved || !g.mastery.saved ? '进度暂存本次游戏' :
+      if (g.bundleStars) drawMasteryStars(ctx, rr - 34, at(0.76), 17, g.bundleStars.count);
+      const objective = g.order ?? g.bundle ?? g.liveObjective;
+      const message = !app.career.saved || !g.mastery.saved || g.bundleStars?.saved === false ? '进度暂存本次游戏' :
         [g.progress.newVehicle && '解锁' + g.progress.newVehicle.name,
           objective?.text ?? (g.newBest ? '个人新纪录' : '')].filter(Boolean).join(' · ');
       if (message) text(ctx, message, rx, at(0.89), 11, '#805239', 'left', false, rr - rx);
-      button(ctx, art.primary, main, app.nextLoadAvailable ? '再装一车' : '同批货再试', app.isPressed('restart'), false);
+      button(ctx, art.primary, main, g.bundle?.swapLabel ?? (canPickShop(app.game) ? '接新订单' : app.nextLoadAvailable ? '再装一车' : '同批货再试'), app.isPressed('restart'), false);
       button(ctx, art.plaque, controls.newRun, '返回' + app.station.parentLabel, app.isPressed('newRun'), false, false);
       button(ctx, art.plaque, controls.share, '本局选项', app.isPressed('share'), false, false);
       return;
@@ -325,7 +331,7 @@ export function createView(platform, art) {
       if (unlocked) drawMasteryStars(ctx, center, r.bottom - 30, 16, mastery.stars);
       text(
         ctx,
-        unlocked ? (mastery.best ? `最佳 ¥${mastery.best}` : '纪录待创造') : `累计 ¥${vehicle.unlockAt} 解锁`,
+        unlocked ? (mastery.best ? `最佳 ¥${mastery.best}` : '纪录待创造') : `¥${vehicle.unlockAt} 或 ${vehicle.rescueGoal} 星`,
         center,
         r.bottom - (unlocked ? 13 : 23),
         12,
@@ -442,7 +448,7 @@ export function createView(platform, art) {
       text(ctx, challenge.title, x, r.y + 17, 15, '#573528');
       text(ctx, challenge.summary, x, r.y + 36, 11, '#573528', 'left', false, maxWidth);
       text(ctx, vehicle.name, x, r.y + 52, 11, '#73492d');
-      const status = !unlocked ? `累计 ¥${vehicle.unlockAt} 解锁`
+      const status = !unlocked ? `¥${vehicle.unlockAt} 或 ${vehicle.rescueGoal} 星`
         : record ? `已完成 ${record.count} 次 · 最佳 ¥${record.best}` : '待挑战';
       if (unlocked && record) {
         ctx.font = 'bold 11px sans-serif';
@@ -522,11 +528,13 @@ export function createView(platform, art) {
       button(ctx, art.plaque, l.pause, '暂停', app.isPressed('pause'), false, false);
     text(
       ctx,
-      `已装 ${app.game.cargo.filter((p) => p.secured).length} 件`,
+      app.game.bundles?.shop ? `店铺已收 ${shopProgress(app.game.bundles)}` : app.game.bundles ? `已送 ${app.game.bundles.count} 单` : `已装 ${app.game.cargo.filter((p) => p.secured).length} 件`,
       app.station ? l.sound.x : l.sound.right + 7,
       l.sound.y + 19,
       11,
       '#fff9dd',
+      'left',
+      1.8,
     );
     for (let i = 0; i < 3; i++) {
       const x = l.lives.x + i * 35,
@@ -536,7 +544,7 @@ export function createView(platform, art) {
       roundBox(ctx, x + 3, y + 3, 22, 15, 6, '#fff3cd');
       if (i < app.game.lost) text(ctx, '×', x + 14.5, y + 11, 26, '#f4483f', 'center', 1.6);
     }
-    text(ctx, `掉落 ${app.game.lost}/3`, l.lives.right, l.lives.y + 31, 12, '#fff9e1', 'right', 1.4);
+    text(ctx, app.game.bundles && app.game.lost > 3 ? `掉落 ${app.game.lost} 件` : `掉落 ${app.game.lost}/3`, l.lives.right, l.lives.y + 31, 12, '#fff9e1', 'right', 1.4);
     if (!app.station && !app.skill && app.game.placed === 0)
       button(
         ctx,
@@ -553,6 +561,8 @@ export function createView(platform, art) {
       button(ctx, art.plaque, l.p3Live, '活动中心', app.isPressed('p3Live'), false, false);
     if (app.station && !app.skill && !app.result)
       text(ctx, app.game.vehicle.name, l.pause.right + 7, l.pause.y + l.pause.height / 2, 12, '#fff5d8', 'left', 2);
+    if (app.station && (canCloseShop(app.game) || restockChoices(app.game).length))
+      button(ctx, art.plaque, l.restock, app.game.bundles.shop ? '提前收工' : '补单 ×1', app.isPressed('restock'), false, false);
     if (app.skill) renderSkillHud(app);
     else if (!app.station) {
       const record = recordProgress(score, app.recordTarget);
@@ -593,6 +603,10 @@ export function createView(platform, art) {
     prepareChoices(app);
     sliced(ctx, art.shelf, l.shelf, 120);
     const availableChoices = app.skill?.order && app.game.placed >= app.skill.config.count ? [] : choices;
+    if (app.game.bundles && !availableChoices.length) {
+      const r = l.choices[0];
+      drawBundleShelf(ctx, app.game.bundles.shipments, r.x, r.y + 36, l.width - 2 * r.x, r.height - 36);
+    }
     const upright = app.game.landingOrder?.upright;
     availableChoices.forEach(({ canvas, bounds, shape, freight }, i) => {
       const r = l.choices[i],
@@ -625,7 +639,8 @@ export function createView(platform, art) {
         text(ctx, '✓', r.x + bounds.left + 2, artY + bounds.top + 2, 13, '#fff5d6', 'center');
       }
       ctx.restore();
-      freightInfo(freight, l.choiceInfo[i], l.height <= 680, upright && canStand(shape));
+      const description = app.game.bundles ? { ...freight, label: bundleTrait(app.game, shape) } : freight;
+      freightInfo(description, l.choiceInfo[i], l.height <= 680, upright && canStand(shape));
       ctx.restore();
     });
     const turn = Math.min(
@@ -648,7 +663,7 @@ export function createView(platform, art) {
     );
     if (controls.checkout) drawCheckoutCue(ctx, controls.checkout, hint);
     if (!controls.rotate && !controls.checkout && !app.result && !app.skillResult) {
-      const status = app.game.phase === 'ready' ? '拖动货物上车' : checkout.label;
+      const status = app.game.phase === 'ready' ? (app.game.bundles ? '点选货物或直接拖动' : '拖动货物上车') : checkout.label;
       const r = l.checkoutSolo;
       roundBox(ctx, r.x + r.width / 2 - 70, r.y + 10, 140, 32, 10, '#fff1d8ed');
       text(ctx, status, r.x + r.width / 2, r.y + r.height / 2, 13, '#5b3526', 'center');

@@ -1,6 +1,8 @@
+import { SHOPS, shopOffers } from './shops.mjs';
 import { freight } from './loading-freight.mjs';
 import { createGame, DECK_Y } from './physics.mjs';
 import { partsOf } from './shapes.mjs';
+import { bundleOffers, LOADS } from './bundles.mjs';
 
 export const ORDER_RECORD_KEY = 'one-more-transport-orders-v1';
 export const HEIGHT_LIMIT = DECK_Y - 110;
@@ -68,10 +70,13 @@ export function createLoadingGame(Matter, seed, options, orderId = null) {
       ['flat', 'long'],
     ],
   }[order?.id];
-  const orderOffers = pairs?.map((pair) => pair.map(freight));
   const supplyVersion = order ? 1 : options.supplyVersion ?? 4;
+  const bundleRun = options.bundleRun && supplyVersion === 4;
+  const offerSet = Object.hasOwn(SHOPS, options.shop) ? shopOffers : bundleOffers;
+  const orderOffers = bundleRun ? offerSet(seed, options.vehicle) : pairs?.map((pair) => pair.map(freight));
   const game = createGame(Matter, seed, {
     ...options, expandedFreight: true, orderOffers, supplyVersion,
+    bundleRun, roundLimit: bundleRun ? LOADS : options.roundLimit,
     landingOrders: !order && (supplyVersion === 2 || supplyVersion === 3),
     geometryFreight: !order && supplyVersion === 3,
     deliveryRun: !order && supplyVersion === 4,

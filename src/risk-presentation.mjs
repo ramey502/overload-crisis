@@ -1,3 +1,4 @@
+import { shopButton } from './shops.mjs';
 import { parcelFreight } from './shapes.mjs';
 
 export function describeLoss(parcel) {
@@ -47,10 +48,13 @@ export function lossDetails({ deducted, unearned }) {
     .join(' · ');
 }
 
-export function describeCheckout({ phase, placed, score, deliveryRun, roadProgress, route, canBrake, nextBump, brakedBump }, activePointer = null) {
+export function describeCheckout(game, activePointer = null) {
+  const { phase, placed, score, deliveryRun, roadProgress, route, canBrake, nextBump, brakedBump, bundles, cargo } = game;
+  const sale = shopButton(game);
+  if (sale) return { ...sale, disabled: sale.disabled || activePointer !== null };
   const ready = phase === 'ready';
   if (canBrake) return { label: `第${nextBump + 1}坎刹车`, amount: '', disabled: false };
-  const action = deliveryRun ? '发车' : '收工';
+  const action = deliveryRun && !(bundles && !cargo.length) ? '发车' : '收工';
   const label = roadProgress != null ? (route?.bumps ? (brakedBump >= 0 ? '刹车已用' : '过坎中') : '平路行驶中') :
     { settling: '稳一稳…', closing: '清点中', finished: '已收工' }[phase] ?? action;
   const amount = ready && placed > 0 ? `¥${score}` : '';
@@ -111,6 +115,13 @@ export function createRiskPresentation() {
     },
     observe(event, guided = false) {
       if (event.type === 'drop' || event.type === 'move') newRound();
+      if (event.type === 'shipment' && event.shop) {
+        newRound();
+        show('income', [`${event.shop}收下 ${event.name}`, `实收 ¥${event.amount} · 含奖 ¥${event.prize}`], 1.55);
+      } else if (event.type === 'shipment') {
+        const title = event.chain > 1 ? `${event.chain} 连单！` : `${event.name} × 3`;
+        show('income', [`${title} 已送达 ¥${event.amount}`, `含成单奖 ¥${event.prize}`], 1.6);
+      }
       if (event.type === 'wobble' && count === 0 && !settled) show('wobble', ['货物在晃动'], 0.64);
       if (event.type === 'lost') {
         if (seenLosses.has(event.parcel.id)) return false;

@@ -8,8 +8,8 @@
     />
     <meta name="theme-color" content="#28a9ef" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="description" content="装得下，还要稳得住！比较货物、利用车板，决定继续装还是收工。" />
-    <title>超载危机 · 物理装载</title>
+    <meta name="description" content="三港同车，18 种动物混装。同号相碰升一级，集齐三冠继续挑战！" />
+    <title>超载危机 · 叠箱快运</title>
     <link rel="icon" type="image/png" href="./assets/brand/icon-overload-512.png" />
     <link rel="preload" as="image" href="./assets/yard.webp" />
     <link rel="preload" as="image" href="./assets/parcels.webp" />
@@ -22,7 +22,7 @@
       <header class="masthead">
         <h1 class="game-logo"><span class="sr-only">超载危机</span></h1>
         <div class="header-tools">
-          <span class="load">已装 <b id="loaded">0</b><small> 件</small></span>
+          <span class="load"><span id="load-label">已装</span> <b id="loaded">0</b><small id="load-unit"> 件</small></span>
         </div>
         <div class="earnings">
           <i class="coin" aria-hidden="true"></i
@@ -37,6 +37,7 @@
         <div class="stage-tools">
           <button id="game-pause" type="button">暂停</button><span id="current-car"></span>
         </div>
+        <button type="button" id="restock" hidden>补单 ×1</button>
         <button id="p3-live-open" class="p3-entry" hidden>活动中心</button>
         <button id="dispatch-open" hidden>我的车库</button>
         <button id="challenge-open" hidden>搬运挑战</button>

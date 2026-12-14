@@ -120,6 +120,7 @@ export function createLayout(info) {
       Math.max(39, headerHeight * 0.45),
     ),
     sound: rect(16, top + headerHeight - 38, 38, 38),
+    restock: rect(stage.right - 96, stage.y, 90, 44),
     pause: rect(stage.x + 6, stage.y, 60, 44),
     lives: rect(width - 116, top + headerHeight - 34, 99, 31),
     rotate: rect(actionsX, actionsY, 94, 52),

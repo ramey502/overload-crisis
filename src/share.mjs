@@ -1,10 +1,12 @@
 import { GAME_NAME } from './brand.mjs';
 
-export function resultShareData({ score, delivered }) {
+export function resultShareData({ score, delivered, bundles }) {
   return {
     title: `${GAME_NAME} · 好友挑战`,
     text:
-      score > 0
+      bundles != null && score > 0
+        ? `我在《${GAME_NAME}》送达 ${delivered} 件，拼成 ${bundles} 单，实收 ¥${score}！你能用 12 手超过我吗？`
+        : score > 0
         ? `我在《${GAME_NAME}》稳稳送达 ${delivered} 件，赚到 ¥${score} 运费！你能再多装一件吗？`
         : `我在《${GAME_NAME}》等你来挑战：选箱、旋转、往上叠，你能稳稳装下几件？`,
   };

@@ -3,7 +3,7 @@ import { cp, mkdir, readFile, writeFile, readdir, stat, rm } from 'node:fs/promi
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { buildFlags } from '../../tools/p3-build-flags.mjs';
-import { NATIVE_ART } from '../assets.mjs';
+import { NATIVE_ART, nativeImageFile } from '../assets.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const lab = process.env.ONE_MORE_CART_LAB === '1';
@@ -32,7 +32,7 @@ await build({
 });
 const assetDir = path.join(output, 'assets');
 const sourceAssets = path.join(root, 'minigame/assets');
-const runtimeFiles = new Set(NATIVE_ART.filter(name => (buildFlags.__ONE_MORE_P3__ && buildFlags.__ONE_MORE_COSMETICS__) || name !== 'night-market').map(name => name + '.png'));
+const runtimeFiles = new Set(NATIVE_ART.filter(name => (buildFlags.__ONE_MORE_P3__ && buildFlags.__ONE_MORE_COSMETICS__) || name !== 'night-market').map(nativeImageFile));
 await mkdir(assetDir, { recursive: true });
 for (const name of await readdir(assetDir)) {
   if (!runtimeFiles.has(name))

@@ -1,3 +1,5 @@
+import { roundBox } from '../minigame/draw.mjs';
+import { quoteShop } from './shops.mjs';
 import { loadout, drawStyledVehicle, drawCargoMark } from './cosmetic-paint.mjs';
 import { arrival, emptyPlayfield } from './interaction.mjs';
 import { WIDTH, DECK_Y, SHAPES, parcelPose } from './physics.mjs';
@@ -12,6 +14,7 @@ import {
 import { canStand, isUpright, localPolygons, parcelBounds } from './shapes.mjs';
 import { sackOutline } from './soft-freight.mjs';
 import { packingHint } from './loading-freight.mjs';
+import { bundleHint } from './bundles.mjs';
 import { floorLockTarget, previewJoin, shapeFitHint } from './shape-fits.mjs';
 import { drawOnboarding, ROTATION_CHIP } from './onboarding-art.mjs';
 import { HEIGHT_LIMIT } from './transport-orders.mjs';
@@ -345,19 +348,27 @@ export function drawVehicle(ctx, vehicle, appearance = loadout(vehicle?.id), pos
   bed = vehicle?.cargoBed, dividerX = bed?.start) {
   drawStyledVehicle(ctx, vehicle, appearance, DECK_Y, drawBaseVehicle, pose);
   if (!bed) return;
-  if (bed.type === 'recess') {
+  if (bed.type === 'platform') {
+    const w = vehicle.deckWidth, x = 180 - w / 2;
+    // Inlay the trim below the contact plane so the whole top stays playable.
+    roundBox(ctx, x, DECK_Y, w, 6, 2, finish(ctx, x, DECK_Y, 0, 6,
+      ['#fff6b4', '#ebb354', '#bc6927', '#793c1b']), '#612b19', 1.2);
+    for (const side of [-1, 1]) {
+      const edge = 180 + side * (w / 2 - 8);
+      roundBox(ctx, edge - 7, DECK_Y, 14, 7, 2, '#1b9787', '#5e301e', 1.1);
+      bolt(ctx, edge, DECK_Y + 3.4);
+    }
+  } else if (bed.type === 'recess') {
     const sideWidth = (vehicle.deckWidth - bed.opening) / 2;
     ctx.fillStyle = '#634635';
     ctx.fillRect(180 - bed.opening / 2, DECK_Y, bed.opening, 5);
     for (const x of [180 - vehicle.deckWidth / 2, 180 + bed.opening / 2]) {
-      bedPlate(ctx, x, DECK_Y - bed.height, sideWidth, bed.height, '#bb7843', '#5b3927');
-      for (let stripe = x + 12; stripe < x + sideWidth - 4; stripe += 16)
-        line(ctx, [[stripe, DECK_Y - bed.height + 7], [stripe, DECK_Y - 4]], '#805133', 1.2);
+      woodenSupport(ctx, x, DECK_Y - bed.height, sideWidth, bed.height);
     }
   } else if (bed.type === 'bin') {
     bed.heights.forEach((height, i) => {
       const x = i ? 180 + vehicle.deckWidth / 2 - bed.width : 180 - vehicle.deckWidth / 2;
-      bedPlate(ctx, x, DECK_Y - height, bed.width, height, '#608c65', '#284541');
+      railPost(ctx, x, DECK_Y - height, bed.width, height, true);
     });
   } else if (bed.type === 'divider') {
     line(ctx, [[bed.min, DECK_Y + 5], [bed.max, DECK_Y + 5]], '#362e25', 3);
@@ -367,26 +378,99 @@ export function drawVehicle(ctx, vehicle, appearance = loadout(vehicle?.id), pos
   }
 }
 
-function bedPlate(ctx, x, y, width, height, color, edge) {
-  ctx.fillStyle = color;
-  ctx.fillRect(x, y, width, height);
-  ctx.strokeStyle = edge;
-  ctx.lineWidth = 1.55;
-  ctx.strokeRect(x + 0.7, y + 0.7, width - 1.4, height - 1.4);
-  line(ctx, [[x + 1, y + 2], [x + width - 1, y + 2]], '#fff1b9', 2.4);
+function finish(ctx,x,y,dx,dy,colors) {
+  const g=ctx.createLinearGradient(x,y,x+dx,y+dy);
+  colors.forEach((color,i)=>g.addColorStop(i/(colors.length-1),color));
+  return g;
 }
-
+function brass(ctx,x,y,w,h) {
+  roundBox(ctx,x,y,w,h,Math.min(2,h/2),
+    finish(ctx,x,y,0,h,['#ffffba','#ffba39','#b65811','#ffcc54']),'#611f14',1.15);
+}
+function bolt(ctx,x,y){
+  ctx.beginPath();
+  ctx.arc(x,y,2.05,0,Math.PI*2);
+  ctx.fillStyle='#ffc644';
+  ctx.fill();
+  ctx.lineWidth=1;
+  ctx.strokeStyle='#693213';
+  ctx.stroke();
+  ctx.fillStyle='#ffffcf';
+  ctx.fillRect(x-1,y-1,1.4,1.3);
+}
+function woodenSupport(ctx,x,y,w,h) {
+  const rim='#4a261b';
+  roundBox(ctx,x+.6,y+.6,w-1.2,h-1.2,3,
+    finish(ctx,x,y,0,h,['#fee49b','#ce7233','#a04f1e','#703317']),rim,1.6);
+  for(let i=0;i<3;i++){
+    const t=y+5+i*(h-10)/3;
+    const k=(h-10)/3;
+    roundBox(ctx,x+4,t,w-8,k-1,1,
+      finish(ctx,x,t,0,k,['#ffde88','#e79947','#ce702b']),'#87411f',.85);
+    line(ctx,[[x+15,t+3],[x+22,t+4],[x+35,t+3]],'#ffebb279',.8);
+    line(ctx,[[x+w-16,t+6],[x+w-30,t+5],[x+w-37,t+7]],'#ab541f93',.9);
+  }
+  for(const s of [x+3,x+w-12]){
+    roundBox(ctx,s,y+2,9,h-4,2,finish(ctx,s,y,9,0,['#0b5757','#91e3ba','#37a088','#085051']),rim,1);
+    for(const t of [y+10,y+h-10])bolt(ctx,s+4.5,t);
+  }
+  brass(ctx,x+.5,y+.25,w-1,5);
+  brass(ctx,x+.5,y+h-5,w-1,4.8);
+}
+function railPost(ctx,x,y,w,h,red) {
+  const rim='#4c201a';
+  const body=red?['#951325','#ff9876','#ff4d2a','#af1419']:['#b54b0b','#ffe971','#ff9a12','#dd5a0a'];
+  roundBox(ctx,x+.7,y+1,w-1.4,h-2,2,finish(ctx,x,y,w,0,body),rim,1.4);
+  if(!red) {
+    for(let t=y+10;t<y+h-9;t+=8)
+      line(ctx,[[x+2,t+4],[x+w-2,t]],'#45292a',3);
+  }
+  const foot=y+h-10;
+  roundBox(ctx,x,foot,w,9.7,1.6,finish(ctx,x,foot,w,0,['#353041','#f5e3cc','#a58872','#493332']),rim,1.4);
+  bolt(ctx,x+w/2,foot+5);
+  brass(ctx,x,y,w,6);
+}
 function drawDivider(ctx, bed, x) {
   const top = DECK_Y - bed.height;
-  bedPlate(ctx, x - bed.width / 2, top, bed.width, bed.height, '#dd9450', '#56372d');
-  ctx.beginPath();
-  ctx.roundRect(x - 9, top - 3, 18, 9, 3);
-  ctx.fillStyle = '#87483b';
-  ctx.fill();
-  line(ctx, [[x - 5, top - 0.5], [x + 5, top - 0.5]], '#ffd078', 2);
+  railPost(ctx,x-bed.width/2,top,bed.width,bed.height,false);
+  brass(ctx,x-9,top-1,18,8);
+  line(ctx,[[x-5,top+3],[x+5,top+3]],'#7b3c20',1.8);
 }
 
+// Source pixels in the 1671x941 harbour atlas. The wheels, cab and central
+// medallion keep their aspect ratios even when the trolley deck is unfolded.
+// [left, top, right, bottom, deckLeft, deckRight, deckTop, leftCut, rightCut, floor, badgeStart, badgeEnd]
+const fleetRects = {
+  trolley: [23,62,791,467,84,782,285,224,610,48,346,493],
+  flatbed: [843,207,1646,468,882,1636,285,1062,1450,43,1196,1326],
+  tricycle: [25,518,794,896,33,506,731,222,449,49],
+  shortbed: [846,713,1651,892,854,1640,720,1100,1390,56,1160,1337],
+};
+export const vehicleFloor = (vehicle) => fleetRects[vehicle.id][9];
+function drawFleetVehicle(ctx, atlas, vehicle) {
+  const [x,y,right,bottom,deckLeft,deckRight,line,a,b,floor,emblem,end]=fleetRects[vehicle.id];
+  const k=floor/(bottom-line-4);
+  const sx=atlas.width/1671, sy=atlas.height/941;
+  const start=180-vehicle.deckWidth/2-(deckLeft-x)*k;
+  const leftEnd=start+(a-x)*k;
+  const rightStart=180+vehicle.deckWidth/2-(deckRight-b)*k;
+  const part=(u,v,dx,width)=>ctx.drawImage(atlas,u*sx,y*sy,(v-u)*sx,(bottom-y)*sy,
+    dx,DECK_Y-(line-y)*k,width,(bottom-y)*k);
+  part(x,a,start,leftEnd-start);
+  if (emblem) {
+    const badgeWidth=(end-emblem)*k;
+    const space=(rightStart-leftEnd-badgeWidth)/2;
+    part(a,emblem,leftEnd-.28,space+.56);
+    part(emblem,end,leftEnd+space,badgeWidth);
+    part(end,b,rightStart-space-.28,space+.56);
+  } else part(a,b,leftEnd-.28,rightStart-leftEnd+.56);
+  part(b,right,rightStart,(right-b)*k);
+}
 function drawBaseVehicle(ctx, vehicle) {
+  if (vehicleSprites.fleet && fleetRects[vehicle?.id]) {
+    drawFleetVehicle(ctx, vehicleSprites.fleet, vehicle);
+    return;
+  }
   if (vehicle?.id === 'shortbed') {
     const sprite = vehicleSprites.shortbed;
     // Source deck x151..1616, y386; crop origin48,223 and size1579×653.
@@ -519,6 +603,7 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
   let moment = 0, nextSample = 0;
   const liveTilt = () => !!gameGetter().loadBalance;
   const particles = [],
+    shipments = [],
     rings = [],
     wobbles = [];
   const sprites = new Map();
@@ -644,9 +729,20 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
             min.y >= bounds.max.y);
           },
         );
-      }) ?? mid;
+      });
+    // On a short screen a tall stack may leave only a narrow strip at the side.
+    // Keep the price feedback there without hiding a parcel or its check mark.
+    if (x == null && game.bundles && income && notice.lines.length === 1) {
+      const price = notice.lines[0].match(/\+¥\d+$/)?.[0];
+      if (price) {
+        ctx.restore();
+        if (price !== notice.lines[0]) drawRiskNotice({ ...notice, lines: [price] }, game, y);
+        return;
+      }
+    }
+    const left = x ?? mid;
     ctx.beginPath();
-    ctx.roundRect(x, y, width, height, 10);
+    ctx.roundRect(left, y, width, height, 10);
     ctx.fillStyle = income ? '#6b3029' : deduction ? '#ffe6cc' : '#fff3d4';
     ctx.strokeStyle = income ? '#ffda86' : '#713a2d';
     ctx.lineWidth = 1.5;
@@ -656,14 +752,14 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
     ctx.textBaseline = 'middle';
     for (const [i, line] of notice.lines.entries()) {
       ctx.fillStyle = income ? '#fff0a1' : deduction && i === 0 ? '#94392e' : '#553028';
-      ctx.fillText(line, x + width / 2, y + 17 + i * 20, width - 12);
+      ctx.fillText(line, left + width / 2, y + 17 + i * 20, width - 12);
     }
     ctx.restore();
   }
   function drawLandingOrder(label, hint, active) {
     ctx.save();
     ctx.font = '750 12px -apple-system, "PingFang SC", sans-serif';
-    const width = Math.min(cssWidth - 16, ctx.measureText(label).width + 26);
+    const width = Math.min(cssWidth - 16, Math.max(ctx.measureText(label).width, ctx.measureText(hint).width) + 26);
     ctx.beginPath();
     ctx.roundRect((cssWidth - width) / 2, FORECAST_TOP, width, hint ? 42 : 27, 13);
     ctx.fillStyle = active ? '#174839' : '#34475e';
@@ -782,6 +878,7 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       return gameGetter().placement(shape, world.x, world.y, angle, selected.cargo);
     },
     reset() {
+      shipments.length = 0;
       particles.length = 0;
       rings.length = 0;
       wobbles.length = 0;
@@ -797,6 +894,9 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       wobbles.length = 0;
     },
     effect(event) {
+      if (event.type === 'shipment' && !reduced) {
+        for (const item of event.items) shipments.push({ ...item, age: 0 });
+      }
       if (['drop', 'stable', 'lost', 'finished'].includes(event.type)) wobbles.length = 0;
       if (event.type === 'skill-bridge' && !reduced)
         for (const point of event.points) rings.push({ ...point, age: 0, support: true });
@@ -829,10 +929,11 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
       const order = game.landingOrder;
       const fitHint = shapeFitHint(game, selected);
       const road = game.roadProgress;
-      const landingLabel = road != null ? (game.brakedBump >= 0 ? `第${game.brakedBump + 1}坎减速 · 近路 +15%`
+      const bundle = game.bundles && game.phase === 'ready' ? bundleHint(game, selected) : null;
+      const landingLabel = bundle ? bundle[0] : road != null ? (game.brakedBump >= 0 ? `第${game.brakedBump + 1}坎减速 · 近路 +15%`
         : game.canBrake ? `下一坎向${game.nextBumpSide}晃 · 可刹一次` : `发车 · ${game.route.name}`)
         : order ? landingOrderLabel(order) : fitHint || packingHint(game, selected) || landingPreviewLabel(game.nextLandingSide);
-      const landingHint = order ? landingOrderHint(order) : '';
+      const landingHint = bundle ? bundle[1] : order ? landingOrderHint(order) : '';
       const noticeY = FORECAST_TOP + (landingHint ? 50 : landingLabel ? 36 : 0);
       if ((order?.upright || fitHint || selected?.shape.soft) && hint?.kind === 'rotation') hint = null;
       const tilted = liveTilt();
@@ -938,6 +1039,7 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
         drawDivider(ctx, game.cargoBed, draft ?? game.divider.position.x);
       }
       ctx.restore();
+      const sale = quoteShop(game);
       for (const p of cargo) {
         ctx.save();
         if (p === selected?.cargo && selected.dragging) ctx.globalAlpha = 0.25;
@@ -949,6 +1051,11 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
         const { x, y, angle } = parcelPose(p);
         ctx.translate(x, y);
         ctx.rotate(angle);
+        const packed = sale?.ready && sale.group.includes(p);
+        if (packed) {
+          ctx.shadowColor = '#fff483';
+          ctx.shadowBlur = 9;
+        }
         ctx.drawImage(
           cargoSprite(p.shape),
           -(p.shape.width + 24) / 2,
@@ -956,6 +1063,41 @@ export function createRenderer(canvas, gameGetter, selectedGetter, environment =
           p.shape.width + 24,
           p.shape.height + 24,
         );
+        if (packed) {
+          ctx.shadowBlur = 0;
+          ctx.translate(p.shape.width * 0.33, -p.shape.height * 0.33);
+          ctx.rotate(-angle);
+          ctx.fillStyle = '#278062';
+          ctx.strokeStyle = '#ffefb7';
+          ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          ctx.arc(0, 0, 8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(-4, 0);
+          ctx.lineTo(-1, 3);
+          ctx.lineTo(4, -3);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+      for (let i = shipments.length - 1; i >= 0; i--) {
+        const item = shipments[i];
+        item.age += dt;
+        const t = Math.min(1, item.age / 0.43);
+        if (t === 1) {
+          shipments.splice(i, 1);
+          continue;
+        }
+        const { shape, x, y, angle } = item;
+        const w = shape.width + 24, h = shape.height + 24;
+        ctx.save();
+        ctx.translate(x + (292 - x) * t * t, y - 105 * t);
+        ctx.scale(1 - 0.72 * t * t, 1 - 0.72 * t * t);
+        ctx.rotate(angle * (1 - t));
+        ctx.globalAlpha = 1 - t * t;
+        ctx.drawImage(cargoSprite(shape), -w / 2, -h / 2, w, h);
         ctx.restore();
       }
       if (order) {

@@ -1,6 +1,12 @@
+import { drawStack } from './stack-view.mjs';
+import { drawRescue } from './rescue-view.mjs';
+import { drawGarage, showVehicle } from './fleet-view.mjs';
+import { enamel, badge, shape } from './rescue-ui.mjs';
+import { drawMasteryStars } from './vehicle-stars.mjs';
 import { button, contain, roundBox, text } from '../minigame/draw.mjs';
 import { pill as smallButton } from './p3-panel-art.mjs';
-import { drawVehicle, vehiclePreview } from './art.mjs';
+import { freight } from './loading-freight.mjs';
+import { drawParcel, drawVehicle, vehiclePreview } from './art.mjs';
 
 const W = 360;
 const ink = '#562f21',
@@ -12,17 +18,24 @@ export function createStationView(nav, art, inventory) {
     limit = 0,
     scale = 1,
     lastPage;
+  let board, liftStart;
+  const chapterForPage = () => nav.stackGame ? nav.stackGame.chapter : nav.garage ? (nav.garage.trial?.stage ?? 3) :
+    nav.rescue ? Math.floor(nav.rescue.index / 5) : undefined;
   function draw(ctx, width, height, insets = {}) {
     if (!nav.active) return;
     if (lastPage !== nav.page) offset = 0;
     lastPage = nav.page;
-    scale = Math.min(width / W, 1.65);
+    const available = height - (insets.top || 0) - (insets.bottom || 0);
+    const wide = (!!nav.animated || nav.page==='home') && !!art.widePier && width >= height * .8;
+    scale = wide ? Math.min(2.6, available/660) :
+      Math.min(width / W, 1.65, nav.animated || nav.page === 'home' ? available / 595 : Infinity);
     const left = (width - W * scale) / 2,
       H = height / scale;
     const top = (insets.top || 0) / scale + 8,
       bottom = H - (insets.bottom || 0) / scale;
     const delivery = nav.modal?.kind === 'delivery';
     controls = [];
+    board=null;
     ctx.save();
     if (nav.overlaysClassic) {
       if (!insets.preserveScene) ctx.clearRect(0, 0, width, height);
@@ -33,11 +46,26 @@ export function createStationView(nav, art, inventory) {
     ctx.translate(left, 0);
     ctx.scale(scale, scale);
     if (!nav.overlaysClassic) {
-      const k = Math.max(W / art.yard.width, H / art.yard.height);
-      ctx.drawImage(art.yard, (W - art.yard.width * k) / 2, (H - art.yard.height * k) / 2,
-        art.yard.width * k, art.yard.height * k);
+      const chapter = chapterForPage() ?? 0;
+      const port=chapter===0 && nav.stackGame?.game.port;
+      const panorama = wide ? art.widePier(port?4:chapter) : null;
+      if (port && (!wide || panorama)) {
+        const dock = panorama || art.quays;
+        const sw = wide ? dock.width : dock.width / 2;
+        const sh = wide ? dock.height / 2 : dock.height;
+        const sx = wide ? 0 : (port-1)*sw;
+        const sy = wide ? (port-1)*sh : 0;
+        const w = Math.max(width/scale, H*(wide ? 1.52 : .47));
+        ctx.drawImage(dock, sx+2, sy+2, sw-4, sh-4, (W-w)/2, 0, w, H);
+      } else {
+        const bg = panorama || (nav.animated || wide ? art.piers[chapter] : art.yard);
+        const k = Math.max(width / scale / bg.width, H / bg.height);
+        const bw = nav.animated && !wide ? Math.max(width / scale, bg.width * k * .925) : bg.width * k;
+        const bh = wide ? Math.min(H*1.21, bg.height*k) : bg.height*k;
+        ctx.drawImage(bg, (W - bw) / 2, (H - bh) / 2, bw, bh);
+      }
     }
-    const hit = (label, x, y, w, h, action) => {
+    const hit = (label, x, y, w, h, action, angle = 0) => {
       if (h > 0)
         controls.push({
           label,
@@ -45,7 +73,7 @@ export function createStationView(nav, art, inventory) {
           y: y * scale,
           w: w * scale,
           h: h * scale,
-          action,
+          action, angle,
         });
     };
     const pill = (label, x, y, w, h, run, primary = false) => {
@@ -62,6 +90,22 @@ export function createStationView(nav, art, inventory) {
         );
       hit(label, x, y, w, h, run);
     };
+    if(nav.stackGame) {
+      const layout=drawStack(ctx,art,nav.stackGame,{top,bottom,hit,side:wide?left/scale:0});
+      board={worldX:x=>layout.worldX((x-left)/scale)};
+      ctx.restore();
+      return;
+    }
+    if (nav.garage) {
+      drawGarage(ctx,art,nav.model(),{top,bottom,hit,side:wide?left/scale:0},inventory);
+      ctx.restore();
+      return;
+    }
+    if (nav.rescue) {
+      drawRescue(ctx,art,nav.rescue,{top,bottom,hit,exit:nav.back,side:wide ? left/scale : 0});
+      ctx.restore();
+      return;
+    }
     if (nav.loading) {
       roundBox(ctx, 65, H / 2 - 23, 230, 46, 13, cream, '#a77743');
       text(ctx, '正在准备车辆和货物…', 180, H / 2, 16, ink, 'center');
@@ -88,17 +132,54 @@ export function createStationView(nav, art, inventory) {
       ctx.restore();
       return;
     }
+    if (nav.modal?.kind === 'shops') {
+      const { title, actions } = nav.modal;
+      const y = (top + bottom - 400) / 2;
+      ctx.fillStyle = '#271a18a3';
+      ctx.fillRect(-left / scale, 0, width / scale, H);
+      roundBox(ctx, 14, y + 4, 332, 400, 21, '#964b25');
+      roundBox(ctx, 14, y, 332, 400, 21, cream, '#603226', 3);
+      text(ctx, title, 180, y + 30, 23, ink, 'center');
+      text(ctx, '店铺订单可手动交货，攒得越多奖金越高', 180, y + 56, 13, muted, 'center');
+      actions.slice(0, 3).forEach(({ shop, stars, label, run }, i) => {
+        const t = y + 74 + i * 85;
+        const color = ['#256648', '#924525', '#6a4837'][i];
+        const rule = shop?.rule ?? '同款三件，自动发货';
+        roundBox(ctx, 26, t + 2, 308, 77, 12, '#c28a54');
+        roundBox(ctx, 26, t, 308, 77, 12, ['#ebf7db','#ffe7bc','#fffaf0'][i], '#b57d44');
+        const examples = shop?.example ?? ['flat','flat','flat'];
+        examples.forEach((id, k) => {
+          const shape = freight(id);
+          const pair = examples.length === 4;
+          const x = pair ? 52 + (k % 2)*32 : i===2 ? 68 : [51,85,68][k];
+          const dy = pair ? (k<2 ? 51:24) : i===2 ? 54-16*k : k===2 ? 22 : 51;
+          drawParcel(ctx,shape,x,t+dy,0,Math.min(32/shape.width,28/shape.height));
+        });
+        text(ctx,label,111,t+18,17,color);
+        drawMasteryStars(ctx,275,t+17,15,stars.count);
+        text(ctx,rule,111,t+40,12,ink,'left',false,192);
+        text(ctx,stars.next,111,t+60,11,muted,'left',false,192);
+        text(ctx,'›',319,t+38,24,muted,'center');
+        hit(label,26,t,308,77,run);
+      });
+      pill(actions[3].label,109,y+340,142,44,actions[3].run);
+      ctx.restore();
+      return;
+    }
     if (nav.modal) {
       ctx.fillStyle = '#39281fa8';
       ctx.fillRect(-left / scale, 0, width / scale, H);
-      const { title, body, actions } = nav.modal,
-        h = 86 + actions.length * 49 + (body ? 24 : 0);
+      const { title, body, actions, lines = [] } = nav.modal,
+        detailHeight = (body ? 24 : 0) + lines.length * 26,
+        h = 86 + actions.length * 49 + detailHeight;
       const y = top + (bottom - top - h) / 2;
       roundBox(ctx, 26, y, 308, h, 17, cream, '#955729');
       text(ctx, title, 180, y + 31, 21, ink, 'center', false, 277);
       if (body) text(ctx, body, 180, y + 62, 13, muted, 'center');
+      lines.forEach((line, i) => text(ctx, line, 43, y + 64 + i * 26, 13,
+        i > 4 ? '#276347' : muted, 'left', false, 274));
       actions.forEach((a, i) =>
-        pill(a.label, 52, y + 55 + (body ? 24 : 0) + i * 49, 256, 44, a.run, i === 0),
+        pill(a.label, 52, y + 55 + detailHeight + i * 49, 256, 44, a.run, i === 0),
       );
       ctx.restore();
       return;
@@ -110,20 +191,30 @@ export function createStationView(nav, art, inventory) {
       const [start, garage, more] = m.homeActions;
       const buttonsY = bottom - 119;
       const v = vehiclePreview(m.hero);
-      const zoom = Math.min(258 / v.width, Math.max(100, buttonsY - top - 133) / v.height, 1.85);
-      const vehicleY = Math.min(buttonsY - 44, Math.max(top + 214, H * 0.64));
-      ctx.save();
-      ctx.translate(180, vehicleY);
-      ctx.scale(zoom, zoom);
-      ctx.translate(-v.center, -462);
-      drawVehicle(ctx, m.hero, inventory.equipped(m.hero.id));
-      ctx.restore();
-      const labelY = Math.min(buttonsY - 31, vehicleY + 17);
-      roundBox(ctx, 100, labelY, 160, 25, 12, '#62412bef');
-      text(ctx, m.title, 180, labelY + 12, 13, '#fff1c9', 'center');
+      const row = top + Math.min(131, (bottom - top) * .18);
+      const vehicleY = Math.min(buttonsY - 73, top + (bottom - top) * .655);
+      const zoom = Math.min((wide?362:263) / v.width, (vehicleY - row - 67) / 157, 1.85);
+      showVehicle(ctx,art,m.hero,inventory.equipped(m.hero.id),180,vehicleY,zoom,1);
+      hit('查看'+m.title,38,row+56,284,vehicleY-row-19,garage.run);
+      const labelY = vehicleY + 10;
+      roundBox(ctx, 106, labelY, 148, 26, 13, '#522e21ed');
+      text(ctx, m.title, 180, labelY + 13, 14, '#fff1c9', 'center');
+      shape(ctx,[[233,labelY+9],[237,labelY+13],[233,labelY+17]],null,'#ffce58',2.3);
+      const goalY = labelY + 44;
+      roundBox(ctx, 66, goalY - 14, 228, 28, 14, '#fff1cfee', '#976037');
+      drawMasteryStars(ctx, 103, goalY, 17, m.stars.count);
+      text(ctx, m.stars.next, 204, goalY, 14, ink, 'center', false, 132);
+      shape(ctx,[[272,goalY-4],[276,goalY],[272,goalY+4]],null,ink,2);
+      hit('海岛图鉴',66,goalY-16,228,34,m.showChart);
       pill(start.label, 28, buttonsY, 304, 54, start.run, true);
       pill(garage.label, 28, buttonsY + 59, 148, 44, garage.run);
       pill(more.label, 184, buttonsY + 59, 148, 44, more.run);
+      enamel(ctx,80,row,200,46,'sea',false,23);
+      badge(ctx,art,'paw',109,row+22,31);
+      text(ctx,'小橘别翻车',185,row+23,20,'#fffbe1','center',3.3);
+      ctx.lineCap=ctx.lineJoin='round';
+      shape(ctx,[[249,row+16],[256,row+23],[249,row+30]],null,'#fff9dd',3.6);
+      hit('小橘别翻车',80,row-5,200,56,nav.openRescue);
     } else {
       pill('返回', 11, top, 68, 44, nav.back);
       roundBox(ctx, 88, top, 184, 44, 12, '#fff3daf2');
@@ -167,7 +258,11 @@ export function createStationView(nav, art, inventory) {
               ctx.restore();
               x = 136;
             }
-            const labelY = a.reward ? y + 16 : a.detail ? y + h / 2 - 9 : y + h / 2;
+            const labelY = a.stars ? y + 17 : a.reward ? y + 16 : a.detail ? y + h / 2 - 9 : y + h / 2;
+            if (a.stars) {
+              drawMasteryStars(ctx, x + 23, y + 56, 13, a.stars.count);
+              text(ctx, a.stars.next, x + 53, y + 56, 11, '#763c22', 'left', false, 125);
+            }
             text(ctx, a.label, x, labelY, 16, ink, 'left', false, 304 - x);
             if (a.detail)
               text(ctx, a.detail, x, labelY + 21, 12, muted, 'left', false, 307 - x);
@@ -198,6 +293,62 @@ export function createStationView(nav, art, inventory) {
   }
   return {
     draw,
+    get chapter() { return chapterForPage(); },
+    press(label='') { nav.rescue?.press(label); nav.garage?.press(label); nav.stackGame?.press(label); },
+    aim(label,x,phase) {
+      const run=nav.stackGame;
+      if(!board||!run)return false;
+      if (label === '向右推车') {
+        run.pushCart(phase, x / scale);
+        return true;
+      }
+      if(phase==='start'){
+        liftStart=undefined;
+        if(run.picking && label?.startsWith('吊起')){
+          if(!controls.find(c=>c.label===label)?.action())return false;
+          liftStart=x;
+          run.press();
+          return true;
+        }
+      }
+      if(liftStart!=null){
+        if(phase==='cancel'){
+          liftStart=undefined;
+          run.game.cancelLift();
+          run.picking=true;
+          run.cancel();
+          return true;
+        }
+        // A tap leaves the box on the hook. Dragging can place it in one gesture.
+        const tap=!run.aiming&&Math.abs(x-liftStart)<10;
+        if(phase==='end')liftStart=undefined;
+        if(tap)return true;
+      }else if(label!=='投放货箱')return false;
+      if(phase==='cancel'){run.cancel();return true;}
+      if(!run.game.ready||!run.active||run.picking)return true;
+      run.game.aim(board.worldX(x));
+      run.aiming=phase!=='hover';
+      if(phase==='end')run.drop();
+      return true;
+    },
+    key(key){
+      const run=nav.stackGame;
+      if(!run?.active||run.picking)return false;
+      const g=run.game;
+      if(key==='ArrowLeft'||key==='ArrowRight')g.aim(g.aimX+(key==='ArrowRight'?10:-10));
+      else if(key===' ')run.drop();
+      else if(key.toLowerCase()==='x')run.swap();
+      else if(key.toLowerCase()==='r')run.rotate();
+      else if(key.toLowerCase()==='z')run.undo();
+      else return false;
+      return true;
+    },
+    swipe(dx,dy) {
+      if (!nav.garage || nav.garage.trial || Math.abs(dx)<42 || Math.abs(dx)<Math.abs(dy)*1.3) return false;
+      nav.garage.shift(dx>0?-1:1);
+      return true;
+    },
+    get skipInitialFocus() { return !!nav.animated || nav.page === 'home'; },
     get active() {
       return nav.active;
     },
@@ -209,8 +360,16 @@ export function createStationView(nav, art, inventory) {
     scroll(dy) {
       if (!nav.modal) offset = Math.min(limit, Math.max(0, offset + dy / scale));
     },
+    controlAt(x, y) {
+      return controls.find((c) => {
+        if (!c.angle) return x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h;
+        const dx = x - c.x - c.w / 2, dy = y - c.y - c.h / 2;
+        const cos = Math.cos(c.angle), sin = Math.sin(c.angle);
+        return Math.abs(dx*cos + dy*sin) <= c.w / 2 && Math.abs(dy*cos - dx*sin) <= c.h / 2;
+      });
+    },
     tap(x, y) {
-      controls.find((c) => x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h)?.action();
+      this.controlAt(x, y)?.action();
     },
   };
 }

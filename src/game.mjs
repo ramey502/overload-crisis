@@ -1,6 +1,9 @@
+import { shopProgress, canPickShop, canCloseShop, shopButton } from './shops.mjs';
+import { drawBundleShelf } from './bundle-shelf.mjs';
 import { rotationHelp, ROTATION_HELP_KEY, emptyPlayfield, grabCargo, grabDivider, isRotationTap } from './interaction.mjs';
 import { createOnboarding, onboardingMessage } from './onboarding.mjs';
 import { describeFreight } from './freight-presentation.mjs';
+import { bundleHint, bundleReceipt, bundleTrait, confirmDrop, previewDrop, restockChoices } from './bundles.mjs';
 import {
   createRiskPresentation,
   checkoutSubtitle,
@@ -51,6 +54,7 @@ import { resolveYard } from './cosmetic-art.mjs';
 import { createLocalStationServices } from './station-services.mjs';
 import { createStation } from './station.mjs';
 import { createStationView } from './station-view.mjs';
+import { openRescueBook } from './rescue-play.mjs';
 let station, stationSurface, ride, shopVehicle;
 const $ = (id) => document.getElementById(id);
 let p3Art;
@@ -89,7 +93,10 @@ const career = createCareer({
     }
   },
   write: (value) => localStorage.setItem(CAREER_KEY, JSON.stringify(value)),
-});
+}, openRescueBook({
+  read: (key) => localStorage.getItem(key),
+  write: (key, value) => localStorage.setItem(key, value),
+}));
 let runId = newRunId(),
   resultProgress = null;
 let game = createLoadingGame(window.Matter, undefined, career.snapshot.preferred),
@@ -137,7 +144,7 @@ const onboarding = createOnboarding({
 let shownHint = null;
 function syncOnboarding() {
   const hint =
-    !dispatch && game.phase === 'ready'
+    !dispatch && !game.bundles && game.phase === 'ready'
       ? skill
         ? selected?.rotationHint && !selected.dragging && activePointer === null
           ? { kind: 'rotation', age: selected.age } : null
@@ -211,7 +218,7 @@ function releaseButtons() {
 // Explicit pressed feedback survives captured touch gestures.
 document.addEventListener('pointerdown', (event) => {
   const button = event.target.closest(
-    '.actions button, #restart, #new-run, #result-options, #game-pause',
+    '.actions button, #restart, #new-run, #result-options, #game-pause, #restock',
   );
   if (event.pointerType !== 'touch' || !button || button.disabled) return;
   button.classList.add('is-pressed');
@@ -265,6 +272,7 @@ function select(shape) {
       age: 0,
       rotationHint: help.needed,
     };
+    previewDrop(game, selected);
     sound.play('select');
   }
   document.querySelectorAll('.choice').forEach((button) => {
@@ -279,6 +287,16 @@ function select(shape) {
 }
 
 function layoutChoices() {
+  const shelf = $('bundle-shelf');
+  if (shelf && game.bundles) {
+    const { width, height } = shelf.getBoundingClientRect();
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    shelf.width = Math.round(width * dpr);
+    shelf.height = Math.round(height * dpr);
+    const ctx = shelf.getContext('2d');
+    ctx.scale(dpr, dpr);
+    drawBundleShelf(ctx, game.bundles.shipments, 0, 0, width, height);
+  }
   document.querySelectorAll('.choice').forEach((button) => {
     const canvas = button.querySelector('canvas');
     const shape = SHAPES.find((s) => s.id === button.dataset.shape);
@@ -289,9 +307,17 @@ function layoutChoices() {
 }
 
 function renderChoices() {
-  if (choiceVersion === game.placed) return;
-  choiceVersion = game.placed;
+  const version = game.bundles ? `${game.placed}:${game.lost}:${game.bundles.count}` : game.placed;
+  if (choiceVersion === version) return;
+  choiceVersion = version;
   $('choices').replaceChildren();
+  if (game.bundles && !game.offers.length) {
+    const shelf = document.createElement('canvas');
+    shelf.id = 'bundle-shelf';
+    shelf.setAttribute('aria-label', game.bundles.shipments.map(({shape, amount, pieces}) =>
+      pieces ? `${pieces}件已交货 ¥${amount}` : `${shape.name}三件已送达 ¥${amount}`).join('，') || '本批货已装完');
+    $('choices').append(shelf);
+  }
   const upright = game.landingOrder?.upright;
   for (const shape of game.offers) {
     const freight = describeFreight(shape);
@@ -301,9 +327,11 @@ function renderChoices() {
     button.classList.toggle('upright-choice', !!eligible);
     button.dataset.shape = shape.id;
     button.setAttribute('aria-pressed', 'false');
-    button.setAttribute('aria-label', freight.accessibleName + (eligible ? '，可竖装' : ''));
+    const trait = game.bundles ? bundleTrait(game, shape) : eligible ? '可竖装' : freight.label;
+    button.classList.toggle('ready-to-ship', !!game.bundles && /发货|凑成|新款/.test(trait));
+    button.setAttribute('aria-label', freight.accessibleName + (game.bundles ? '，' + trait : eligible ? '，可竖装' : ''));
     button.innerHTML = `<canvas aria-hidden="true"></canvas><span class="choice-info" aria-hidden="true"><span class="value"><small>¥</small>${freight.value}</span><span class="freight-meta"><strong class="freight-name"></strong><span class="freight-trait"></span></span></span>`;
-    button.querySelector('.freight-trait').textContent = eligible ? '可竖装' : freight.label;
+    button.querySelector('.freight-trait').textContent = trait;
     button.querySelector('.freight-name').textContent = freight.name;
     button.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || activePointer !== null || game.phase !== 'ready') return;
@@ -314,6 +342,7 @@ function renderChoices() {
         x: event.clientX,
         y: event.clientY,
         fromCard: true,
+        confirm: game.bundles && selected?.shape === shape,
         moved: false,
         started: performance.now() / 1000,
       };
@@ -321,9 +350,14 @@ function renderChoices() {
       button.setPointerCapture(event.pointerId);
     });
     // Keep selection available through keyboard and assistive activation.
-    button.addEventListener('click', () => {
+    button.addEventListener('click', (event) => {
       if (activePointer === null && game.phase === 'ready') {
         sound.unlock();
+        if (game.bundles && event.detail === 0 && selected?.shape === shape) {
+          if (confirmDrop(game, selected)) selected = null;
+          updateUI();
+          return;
+        }
         select(shape);
       }
     });
@@ -347,8 +381,14 @@ function updateUI() {
     $('score').textContent = String(score);
     $('app').style.setProperty('--score-digits', String(score).length);
   }
-  $('loaded').textContent = String(game.cargo.filter((p) => p.secured).length);
-  $('lost-count').textContent = `掉落 ${game.lost}/3`;
+  const shop = game.bundles?.shop;
+  $('load-label').textContent = shop ? '店铺已收' : game.bundles ? '已送' : '已装';
+  $('loaded').textContent = shop ? shopProgress(game.bundles) : String(game.bundles?.count ?? game.cargo.filter((p) => p.secured).length);
+  $('load-unit').textContent = shop ? '' : game.bundles ? ' 单' : ' 件';
+  $('restock').hidden = !canCloseShop(game) && !restockChoices(game).length;
+  $('restock').textContent = shop ? '提前收工' : '补单 ×1';
+  $('restock').disabled = activePointer !== null;
+  $('lost-count').textContent = game.bundles && game.lost > 3 ? `掉落 ${game.lost} 件` : `掉落 ${game.lost}/3`;
   $('drop-status').setAttribute(
     'aria-label',
     `累计掉落 ${game.lost} 件，累计达到 3 件开始清点收工，留下的货照样结算`,
@@ -356,7 +396,7 @@ function updateUI() {
   [...$('lives').children].forEach((el, i) => el.classList.toggle('used', i < game.lost));
   const ready = game.phase === 'ready';
   const order = game.landingOrder;
-  const orderText = order
+  const orderText = game.bundles && ready ? bundleHint(game, selected).join('。') : order
     ? [landingOrderLabel(order), landingOrderHint(order)].filter(Boolean).join('。')
     : game.roadProgress != null ? `发车，${game.route.name}` :
       shapeFitHint(game, selected) || packingHint(game, selected) || landingPreviewLabel(game.nextLandingSide);
@@ -379,13 +419,13 @@ function updateUI() {
   button.lastElementChild.hidden = !checkout.amount;
   button.setAttribute(
     'aria-label',
-    checkout.amount ? `${checkout.label}，当前本车运费 ${checkout.amount}` : checkout.label,
+    checkout.amount ? `${checkout.label}，${shopButton(game) ? "交货奖金" : "当前本车运费"} ${checkout.amount}` : checkout.label,
   );
   $('checkout').dataset.waiting = String(!ready && !game.canBrake);
   button.dataset.driving = String(game.deliveryRun);
   const status = $('workbench-status');
   status.hidden = !$('rotate-cargo').hidden || !button.hidden;
-  const statusText = ready ? '拖动货物上车' : checkout.label;
+  const statusText = ready ? game.bundles ? '点选货物或直接拖动' : '拖动货物上车' : checkout.label;
   if (status.textContent !== statusText) status.textContent = statusText;
   updateSkillHud();
   syncOnboarding();
@@ -482,12 +522,21 @@ document.addEventListener('pointerup', (event) => {
     event.clientY <= rect.bottom;
   updateDrag(event);
   const divider = gestureStart.divider;
+  const quickDrop = gestureStart.confirm &&
+    event.target.closest?.('.choice')?.getBoundingClientRect();
   const shouldDrop = selected && inside && gestureStart.moved;
   const turn = inside && isRotationTap(gestureStart, performance.now() / 1000);
   activePointer = null;
   gestureStart = null;
   if (divider) {
     if (inside) game.shiftDivider(divider.x);
+    updateUI();
+    return;
+  }
+  if (quickDrop && event.clientX >= quickDrop.left && event.clientX <= quickDrop.right &&
+      event.clientY >= quickDrop.top && event.clientY <= quickDrop.bottom && !selected?.dragging) {
+    if (confirmDrop(game, selected)) selected = null;
+    else toast('这里太挤了，换个位置试试', true);
     updateUI();
     return;
   }
@@ -529,6 +578,7 @@ function rotate() {
   const pos = renderer.heldPlacement(selected);
   selected.x = pos.x;
   selected.y = pos.y;
+  previewDrop(game, selected);
   if (selected.dragging && gestureStart?.point) updateDrag(gestureStart.point);
   if (!skill) help.learn();
   selected.rotationHint = false;
@@ -547,6 +597,16 @@ function sendCargo(route) {
   }
 }
 $('checkout').addEventListener('click', () => {
+  if (shopButton(game)) {
+    if (game.sell()) {
+      selected = null;
+      cancelDrag();
+    }
+    return;
+  }
+  requestDeparture();
+});
+function requestDeparture() {
   if (game.driving && game.phase === 'closing') {
     if (game.brake()) sound.play('stable');
     updateUI();
@@ -554,7 +614,7 @@ $('checkout').addEventListener('click', () => {
   }
   if (game.deliveryRun && game.cargo.length) station.chooseDelivery(game, sendCargo);
   else sendCargo();
-});
+}
 
 function showResult() {
   if (skill) {
@@ -566,31 +626,33 @@ function showResult() {
   resultProgress = career.credit(runId, freight.score);
   const resultMastery = records.finish(game.vehicle.id, freight.score);
   const newBest = resultMastery.best > resultMastery.previousBest;
-  $('result-title').textContent = game.finishReason === 'loss' ? '这车先到这里' : game.driving ? '货到站了' : '今天就到这儿';
-  $('result-subtitle').textContent = checkoutSubtitle({
+  const bundle = bundleReceipt(game);
+  const stars = station.finishBundles(game);
+  $('result-title').textContent = bundle?.title ?? (game.finishReason === 'loss' ? '这车先到这里' : game.driving ? '货到站了' : '今天就到这儿');
+  $('result-subtitle').textContent = bundle?.subtitle ?? checkoutSubtitle({
     reason: game.finishReason, lost: freight.lost, landingBonus: game.landingBonus, fitBonus: game.fitBonus,
     deliveryRun: game.deliveryRun, driving: game.driving, roadLost: game.roadLost,
     roadBonus: game.roadBonus, routeName: game.route?.name, brakedBump: game.brakedBump,
   });
   $('result-score').textContent = String(freight.score);
-  $('result-cargo').textContent = `${game.cargo.length} 件`;
+  $('result-cargo').textContent = `${game.delivered} 件`;
   $('result-loss-row').hidden = !freight.lost;
   $('result-loss').textContent = `掉落 ${freight.lost} 件`;
   $('result-loss-detail').textContent = lossDetails(freight);
   const order = orderReceipt(transportProgress(game, window.Matter), orderRecords);
   p3.settle(runId, null, null, order?.completed);
-  const objective = order ?? p3.live.challengeResult(p3.challenge, game);
+  const objective = order ?? bundle ?? p3.live.challengeResult(p3.challenge, game);
   $('result-order').hidden = !objective;
   $('result-order').textContent = objective?.text ?? '';
   $('result-order').classList.toggle('complete', !!objective?.completed);
   const message = [resultProgress.newVehicle && '解锁' + resultProgress.newVehicle.name,
-    newBest && '个人新纪录'].filter(Boolean).join(' · ');
+    stars?.gained ? `${game.bundles.shop?.name ?? '拼单'} +${stars.gained} 星` : newBest && '个人新纪录'].filter(Boolean).join(' · ');
   $('result-message').textContent = message;
   $('result-message').hidden = !message;
-  $('restart').textContent = game.transportOrder || p3.challenge ? '同批货再试' : '再装一车';
+  $('restart').textContent = bundle?.swapLabel ?? (game.transportOrder || p3.challenge ? '同批货再试' : canPickShop(game) ? '接新订单' : '再装一车');
   $('new-run').textContent = '返回' + station.parentLabel;
-  $('result-save').hidden = career.saved && resultMastery.saved;
-  resultShare = resultShareData({ score: game.score, delivered: game.cargo.length });
+  $('result-save').hidden = career.saved && resultMastery.saved && stars?.saved !== false;
+  resultShare = resultShareData({ score: game.score, delivered: game.delivered, bundles: game.bundles?.count });
   resetShareFeedback();
   clearTimeout(toastTimer);
   $('toast').classList.remove('visible');
@@ -613,7 +675,7 @@ function restart(
     : challenge ? startSkill(window.Matter, challenge, career.snapshot) : null;
   if (challenge && !next) return;
   if (!challenge && !skill) career.flush();
-  options = availableSetup(career.snapshot, options);
+  options = { ...availableSetup(career.snapshot, options), bundleRun: options.bundleRun, shop: options.shop, firstStop: options.firstStop };
   runId = newRunId();
   resultProgress = null;
   releaseButtons();
@@ -655,10 +717,11 @@ function restart(
 }
 $('restart').addEventListener('click', () => {
   if (game.transportOrder || p3.challenge) restart();
+  else if (canPickShop(game)) station.shopActions(game, restart).main.run();
   else restart(freshSeed(game.seed));
 });
 $('result-options').addEventListener('click', () =>
-  station.resultOptions(game.transportOrder || p3.challenge ? null : () => restart(), shareCurrentResult),
+  station.resultOptions(game.transportOrder || p3.challenge ? null : () => restart(), shareCurrentResult, station.shopActions(game, restart).extra),
 );
 $('new-run').addEventListener('click', () => station.returnFromRun());
 $('dispatch-open').addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -693,7 +756,7 @@ function updateDispatch() {
     b.querySelector('small').textContent = loadingProfile(vehicle).style;
     const status = unlocked
       ? mastery.best ? `最佳 ¥${mastery.best}` : '纪录待创造'
-      : `累计 ¥${vehicle.unlockAt} 解锁`;
+      : `¥${vehicle.unlockAt} 或 ${vehicle.rescueGoal} 星`;
     b.querySelector('.vehicle-status').textContent = status;
     b.setAttribute('aria-label', [vehicle.name, loadingProfile(vehicle).intro, current ? '当前车辆' : '', inspecting ? '正在预览' : '', status,
       mastery && `${mastery.stars}/3 星，${mastery.level}`,
@@ -855,7 +918,7 @@ function renderSkillBoard() {
     canvas.setAttribute('aria-hidden', 'true');
     drawSkillIllustration(canvas.getContext('2d'), { x: 0, y: 0, width: 164, height: 142 }, card);
     const copy = document.createElement('span');
-    const status = !unlocked ? `累计 ¥${vehicle.unlockAt} 解锁`
+    const status = !unlocked ? `¥${vehicle.unlockAt} 或 ${vehicle.rescueGoal} 星`
       : record ? `已完成 ${record.count} 次 · 最佳 ¥${record.best}` : '待挑战';
     for (const [tag, value] of [
       ['strong', challenge.title], ['span', challenge.summary], ['small', vehicle.name],
@@ -1052,11 +1115,17 @@ function handleEvents() {
     if (!skill && event.type === 'stable' && event.bridge && latest?.shape.id === 'long')
       points = bridgeContactPoints(game, latest);
     if (points?.length) renderer.effect({ type: 'skill-bridge', points });
-    const guided = !skill && onboarding.settle(event, game);
+    const guided = !skill && !game.bundles && onboarding.settle(event, game);
     if (!risk.observe(event, guided)) continue;
     if (event.type !== 'wobble' || risk.notice?.kind === 'wobble') renderer.effect(event);
     if (guided || risk.notice) $('toast').classList.remove('visible');
     if (event.type === 'wobble') sound.play('wobble', event.strength, event.heavy);
+    if (event.type === 'shipment') {
+      sound.play('rescue');
+      sound.play('cash');
+      navigator.vibrate?.(12);
+      newIncome = true;
+    }
     if (event.type === 'impact') {
       sound.play('impact', event.speed, event.heavy);
       if (event.speed > 4) navigator.vibrate?.(event.heavy ? 13 : 7);
@@ -1090,7 +1159,7 @@ function handleEvents() {
   if (
     newIncome &&
     game.phase !== 'finished' &&
-    game.score > Number($('score').textContent) &&
+    (events.some(e => e.type === 'shipment') || game.score > Number($('score').textContent)) &&
     !matchMedia('(prefers-reduced-motion: reduce)').matches
   ) {
     incomeAnimation = document.querySelector('.earnings').animate(
@@ -1117,7 +1186,13 @@ function visibleRiskNotice(balance = null) {
 function animate(now) {
   const dt = lastTime ? Math.min((now - lastTime) / 1000, 0.065) : 0;
   lastTime = now;
-  if (!suspended) { surface.refresh(); if (!p3.panel.active) stationSurface.refresh(); }
+  if (!suspended) {
+    surface.refresh();
+    if (!p3.panel.active && station.animated) {
+      station.animated.frame(now);
+      stationSurface.draw();
+    } else if (!p3.panel.active) stationSurface.refresh();
+  }
   if (!suspended && !station.active && !station.page.startsWith('transport-') && !p3.panel.active && !dispatch && !skillSelection && !centerPage) {
     onboarding.advance(dt);
     risk.advance(dt);
@@ -1183,12 +1258,14 @@ suspendIfNeeded();
 $('app').classList.remove('loading');
 $('app').setAttribute('aria-busy', 'false');
 station = createStation({
+  Matter: window.Matter,
   services: createLocalStationServices({
     career, records, haulingRecords, skillRecords, p3,
     transportEnabled: transportPreviewEnabled,
     storage: {
       keys: () => Object.keys(localStorage),
       read: (key) => localStorage.getItem(key),
+      write: (key, value) => localStorage.setItem(key, value),
     },
   }),
   sound,
@@ -1211,13 +1288,14 @@ station = createStation({
       freeRun = null;
       restart(
         freshSeed(game.seed),
-        { vehicle: config.vehicle },
+        { vehicle: config.vehicle, bundleRun: config.kind === 'bundle', shop: config.shop },
         config.order ?? (config.kind === 'skill' ? config.choice : null),
         config.kind === 'order' ? config.choice : null,
         config.token ?? null,
       );
     }
   },
+  shopOrder: () => game.bundles?.shop,
   retry: (transport) => (transport ? ride.restart() : restart()),
   exit: (transport) => {
     if (transport) ride.exit();
@@ -1247,11 +1325,12 @@ function syncStation() {
   const opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : undefined;
   $('app').dataset.page = station.page;
   screen.inert = p3.panel.active;
-  screen.setAttribute('aria-label', station.modal?.title ?? '搬运站');
+  screen.setAttribute('aria-label', station.modal?.title ?? (station.stackGame ? '叠箱快运，左右拖动瞄准，同数字相碰就合成' : station.garage ? '海港车库' : station.rescue ? '小橘别翻车，点掉纸箱，让小橘落在绿垫上' : '搬运站'));
   if (station.modal) {
     screen.setAttribute('role', 'dialog');
     screen.setAttribute('aria-modal', 'true');
-    if (station.modal.body) screen.setAttribute('aria-description', station.modal.body);
+    const description = station.modal.body ?? station.modal.lines?.join('');
+    if (description) screen.setAttribute('aria-description', description);
     else screen.removeAttribute('aria-description');
   } else {
     for (const attribute of ['role', 'aria-modal', 'aria-description']) screen.removeAttribute(attribute);
@@ -1272,6 +1351,15 @@ function syncStation() {
   } else stationSurface.close();
 }
 $('game-pause').onpointerdown = (e) => e.stopPropagation();
+$('restock').onpointerdown = (e) => e.stopPropagation();
+$('restock').onclick = () => {
+  if (activePointer !== null) return;
+  if (canCloseShop(game)) return requestDeparture();
+  station.chooseRestock(game, () => {
+    selected = null;
+    updateUI();
+  });
+};
 $('game-pause').onclick = () => station.pause();
 document.addEventListener('keydown', (e) => {
   if (
@@ -1284,5 +1372,9 @@ document.addEventListener('keydown', (e) => {
     station.pause();
 });
 if (invitation) station.invitation(invitation);
+else if (location.hash === '#hook' || $('app').dataset.start === 'hook') station.openHook();
+else if (location.hash === '#stack' || $('app').dataset.start === 'stack') station.openStack();
+else if (location.hash === '#garage' || $('app').dataset.start === 'garage') station.openGarage();
+else if (location.hash === '#rescue' || $('app').dataset.start === 'rescue') station.openRescue();
 syncStation();
 requestAnimationFrame(animate);

@@ -531,6 +531,14 @@ b {
   padding: 0 14px;
   min-height: 0;
 }
+#bundle-shelf {
+  grid-column: 1 / -1;
+  align-self: end;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  pointer-events: none;
+}
 #choices::before {
   --shelf-height: clamp(52px, 8svh, 72px);
   content: '';
@@ -1314,7 +1322,8 @@ progress[hidden],
   font-size: 10px;
   line-height: 10px;
 }
-.choice.upright-choice .freight-trait { color: #276347; }
+.choice.ready-to-ship .freight-meta { background: #dff8d5; border-color: #3b855f; }
+.choice.ready-to-ship .freight-trait, .choice.upright-choice .freight-trait { color: #276347; }
 #transport-list {
   display: grid;
   gap: 6px;
@@ -1387,6 +1396,8 @@ progress[hidden],
   background: transparent;
   box-shadow: none;
 }
+#app[data-page="home"] #station-screen:not([aria-modal]) button:first-child { border-radius: 999px; }
+#app[data-page="home"] #station-screen:not([aria-modal]) button:first-child:focus-visible { outline: 3px solid #fff1a6; outline-offset: 1px; }
 #p3-screen button:focus-visible, #station-screen button:focus-visible { outline: 3px solid #974e18; outline-offset: -3px; }
 
 #result-rewards {
@@ -1428,7 +1439,7 @@ progress[hidden],
 
 #station-screen { z-index:17; box-sizing:border-box; padding-top:env(safe-area-inset-top); padding-bottom:env(safe-area-inset-bottom); }
 #station-screen canvas { position:absolute; inset:0; }
-#game-pause {
+#game-pause, #restock:not([hidden]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1443,9 +1454,56 @@ progress[hidden],
   font-weight: 850;
   line-height: 1;
 }
-#game-pause.is-pressed { transform: translateY(2px); }
+#restock:not([hidden]) {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  z-index: 2;
+  width: 86px;
+  border-color: #28644f;
+  background: linear-gradient(#e8ffe4, #a1e0b7);
+  color: #174839;
+}
+#restock.is-pressed, #game-pause.is-pressed { transform: translateY(2px); }
 .stage-tools { position:absolute; top:0; left:8px; z-index:2; display:flex; align-items:center; gap:7px; }
 #current-car { color:#613c26; background:#fff1d8e8; border-radius:9px; padding:2px 8px; font-weight:bold; font-size:12px; pointer-events:none; }
 #app[data-page="classic-result"] #game-pause, #app[data-page="classic-result"] #current-car { display:none; }
 #app:has(#skill-hud:not([hidden])) #current-car, #app:has(#transport-hud:not([hidden])) #current-car { display:none; }
 #app:has(#skill-hud:not([hidden])) #game-pause { display:none; }
+
+/* When the portrait dock no longer fits, H5 uses the panoramic artwork. */
+#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) #station-screen {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) #station-screen button { cursor: pointer; }
+#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) #station-screen button:focus-visible { outline: 3px solid #fff373; }
+@media (min-width: 520px) {
+  body:has(#app[data-page="home"])::before {
+    content: "";
+    position: fixed;
+    inset: -36px;
+    background: url('./assets/yard.webp') center / cover;
+    filter: blur(22px) brightness(.68);
+  }
+  body:has(#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]))::before {
+    content: "";
+    position: fixed;
+    inset: -40px;
+    background: var(--pier-0) center 55% / cover no-repeat;
+    filter: blur(24px) brightness(.68);
+  }
+  body:has(#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) [data-chapter="1"])::before { background-image: var(--pier-1); }
+  body:has(#app[data-page="garage"] [data-chapter="3"])::before { background-image: var(--pier-3); }
+  body:has(#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) [data-chapter="2"])::before { background-image: var(--pier-2); }
+  #app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) {
+    max-width: min(580px, 59svh);
+    box-shadow: 0 0 0 2px #ffeaae91, 0 0 56px #120f3582;
+  }
+}
+@media (min-width: 520px) and (min-aspect-ratio: 4/5) {
+  #app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"],[data-page="home"]) { max-width: none; }
+  body:has(#app[data-page="home"])::before, #app[data-page="home"] #rotate-phone { display:none; }
+  body:has(#app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]))::before, #app:is([data-page="rescue"],[data-page="garage"],[data-page="stack"]) #rotate-phone { display:none; }
+}

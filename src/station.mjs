@@ -1,7 +1,15 @@
+import { playStack, portLog, stackRecords } from './stack-play.mjs';
+import { rescuePlay } from './rescue-play.mjs';
+import { createGarage, trialScores } from './fleet.mjs';
+import { SHOPS, nextShop, shopSwap } from './shops.mjs';
+import { freshSeed } from './challenge.mjs';
+import { nextPrize, restockChoices } from './bundles.mjs';
 import { DELIVERY_ROUTES } from './delivery-routes.mjs';
 
 export const pages = Object.freeze({
   home: '主大厅',
+  rescue: '小橘别翻车',
+  stack: '叠箱快运',
   'classic-game': '经典装载',
   'classic-result': '经典结算',
   more: '更多',
@@ -24,6 +32,7 @@ export function createStation(host) {
   const { profile: career, activities, config: catalog } = services;
   const {
     classic: records,
+    bundleStars,
     hauling: haulingRecords,
     skills: skillRecords,
     trips,
@@ -43,14 +52,95 @@ export function createStation(host) {
     notice = '',
     pending = false;
   const current = () => stack.at(-1);
+  const scores = trialScores(services.storage);
+  const stackScores=stackRecords(services.storage);
+  const ports=portLog(services.storage);
+  const preferred = () => {
+    const id = career.snapshot.preferred.vehicle;
+    return vehicles.find(v=>v.id === id) ?? vehicles[0];
+  };
   const changed = () => host.changed?.();
   function clear() {
     modal = null;
     notice = '';
     changed();
   }
+  const openStack = () => startStack(false);
+  const openHook = () => startStack(true);
+  function startStack(lastHook, showChart = false, mode = 'endless') {
+    const allowed = current().id === 'home' ||
+      ((lastHook || mode === 'challenge') && current().id === 'more');
+    if (!allowed || modal || pending || !host.Matter) return;
+    const game = playStack({
+      Matter: host.Matter,
+      vehicle: lastHook ? vehicles.find(v => v.id === 'trolley') : preferred(),
+      sound, career, lastHook, mode, log: ports,
+      feedback: host.feedback,
+      records: stackScores,
+      exit() {
+        if (current().stackGame !== game) return;
+        game.destroy();
+        stack.pop();
+        if (mode === 'challenge' && game.receipt && current().id === 'more') stack.pop();
+        clear();
+      },
+    });
+    if (showChart) game.routes();
+    go('stack', { stackGame: game });
+  }
+  function openRescue() {
+    if (current().id !== 'home' || modal || !host.Matter) return;
+    sound.unlock();
+    go('rescue', { run: rescuePlay(host.Matter, services.storage, sound, host.feedback, {
+      book: career.rescue,
+      current: preferred,
+      open: openGarage,
+      reward: (before, after) => vehicles.find(v => before < v.rescueGoal &&
+        after >= v.rescueGoal && career.snapshot.total < v.unlockAt),
+    }) });
+  }
+  function openGarage(focus) {
+    if (!['home','rescue'].includes(current().id) || pending || modal) return;
+    const parent=current();
+    parent.run?.pause();
+    sound.unlock();
+    sound.play('select');
+    const active = preferred().id;
+    const garage = createGarage({
+      vehicles, scores, sound, Matter:host.Matter, active, selected:focus?.id ?? active,
+      choose(v) {
+        if(current().garage !== garage || garage.trial || !canUseVehicle(career.snapshot,v.id))return;
+        if(v.id !== active) {
+          sound.unlock();
+          career.prefer({vehicle:v.id});
+          sound.play('stable');
+          host.feedback?.();
+        }
+        back();
+        if(parent.run){
+          parent.run.unlockedCar=null;
+          if(parent.run.game.canTap) {
+            parent.run.message = career.saved ? v.name+'，准备出发！' : '本次已换车，暂时无法保存';
+            parent.run.until = parent.run.time+1.45;
+          }
+        }
+      },
+      back,
+      earn(){
+        back();
+        if(parent.id==='home')openRescue();
+      },
+    });
+    go('garage',{garage});
+  }
   function tab(id) {
+    for(const item of stack) {
+      item.garage?.stopTrial();
+      item.run?.destroy();
+      item.stackGame?.destroy();
+    }
     stack = [{ id: 'home' }];
+    if(id==='garage')return openGarage();
     if (id === 'activity-hub' || id === 'challenge-hub') stack.push({ id: 'more' });
     if (id !== 'home') stack.push({ id });
     clear();
@@ -61,6 +151,14 @@ export function createStation(host) {
   }
   function back() {
     if (pending) return;
+    if(current().stackGame)return current().stackGame.back();
+    if(current().garage?.trial){
+      current().garage.stopTrial();
+      changed();
+      return;
+    }
+    if (current().run?.map) return current().run.select();
+    current().run?.destroy();
     if (modal) modal = modal.parent ?? null;
     else if (stack.length > 1) stack.pop();
     notice = '';
@@ -116,7 +214,7 @@ export function createStation(host) {
   async function begin(config) {
     if (pending || runPages.has(current().id)) return;
     pending = true;
-    go(config.kind === 'transport' ? 'transport-game' : 'classic-game');
+    go(config.kind === 'transport' ? 'transport-game' : 'classic-game', { bundle: config.kind === 'bundle' });
     try {
       await host.start(config);
     } catch {
@@ -126,6 +224,28 @@ export function createStation(host) {
       pending = false;
       changed();
     }
+  }
+  function chooseShop(vehicle, nextLoad) {
+    if (pending || modal) return;
+    const start = shop => {
+      back();
+      if (nextLoad) nextLoad(shop);
+      else begin({ kind: 'bundle', vehicle, shop });
+    };
+    const options = [...Object.values(SHOPS), null];
+    modal = {
+      kind: 'shops',
+      title: '这车送去哪？',
+      actions: [
+        ...options.map(shop => ({
+          ...action(shop?.name ?? '同款拼单', () => start(shop?.id)),
+          shop,
+          stars: bundleStars.get(vehicle, shop),
+        })),
+        action('返回', back),
+      ],
+    };
+    changed();
   }
   function pause() {
     if (!['classic-game', 'transport-game'].includes(current().id) || pending) return;
@@ -148,6 +268,34 @@ export function createStation(host) {
     };
     const audio = action(sound.enabled ? '关闭音效' : '开启音效', toggleAudio);
     pausePanel.actions.splice(1, 0, audio);
+    const shop = host.shopOrder?.();
+    if (current().bundle) {
+      pausePanel.actions.splice(1, 0, action('拼单玩法', () => {
+        modal = {
+          title: shop?.name ?? '十二手，拼三单',
+          parent: pausePanel,
+          lines: shop ? [
+            shop.rule+'。',
+            '点同一件两次自动摆放，也能拖动和旋转。',
+            '凑够后点红键交货，不占手数。也可继续攒。',
+            '交货会抽走支撑，其他货物会落下。',
+            '掉三件收工。余货发车有运费，不算店铺交货。',
+            '这辆车的三颗星可以分局拿。',
+            `交 ${shop.target} 件、一次交 ${shop.minimum+1}${shop.unit}、12 件全交。`,
+          ] : [
+            '点同一件货两次自动摆放，也能拖动和旋转。',
+            '同款凑齐三件就发走。抽走底层，上面会落下。',
+            '留意下批货。连续两手发货，多赚 ¥24。',
+            '车上有一对却缺第三件？补单能替代本手。',
+            '掉三件就收工，已送达的运费保留。',
+            '三颗星可以分局拿，每辆车单独记录。',
+            '送达三单、连续两手发货、不补单全清。',
+          ],
+          actions: [action('返回暂停', back)],
+        };
+        changed();
+      }));
+    }
     if (transport)
       pausePanel.actions.splice(
         1,
@@ -164,25 +312,55 @@ export function createStation(host) {
     modal = pausePanel;
     changed();
   }
+  function chooseRestock(game, onUsed) {
+    if (current().id !== 'classic-game' || pending || modal) return;
+    const choices = restockChoices(game);
+    if (!choices.length) return;
+    const prize = nextPrize(game);
+    modal = {
+      kind: 'restock',
+      title: '补哪一单？',
+      body: '每车一次，替代本手选货，立即发走三件',
+      actions: [
+        ...choices.map(shape => action(`${shape.name} · 发货奖 ¥${prize}`, () => {
+          if (game.restock(shape)) onUsed();
+          back();
+        })),
+        action('留到后面用', back),
+      ],
+    };
+    changed();
+  }
   function chooseDelivery(game, send) {
     if (current().id !== 'classic-game' || pending) return;
     const choices = Object.entries(DELIVERY_ROUTES).map(([id, route]) => {
-      const total = game.score + Math.floor(game.score * route.premium);
+      const total = game.score + Math.floor(game.freightScore * route.premium);
       const quote = `最高 ¥${total}`;
       return { ...action(`${route.name} · ${quote}`, () => {
         back();
         send(id);
       }, route.detail), name: route.name, quote };
     });
-    modal = { kind: 'delivery', title: '这趟走哪条路？', body: game.roadWarning || '只结算留在车上的货',
+    const secured = game.bundles?.banked;
+    modal = { kind: 'delivery', title: '这趟走哪条路？', body: secured ?
+      `已送达 ¥${secured} · 近路只给余货加价` : game.roadWarning || '只结算留在车上的货',
       actions: [...choices, action(game.offers.length ? '继续装货' : '返回', back)] };
     changed();
   }
-  function resultOptions(retry, share) {
+  function shopActions(game, restart) {
+    const vehicle = game.vehicle.id;
+    const pick = action('接新订单', () => chooseShop(vehicle, shop =>
+      restart(freshSeed(game.seed), { vehicle, bundleRun: true, shop })));
+    const swap = shopSwap(game, restart);
+    const repeat = swap && action('同批货换到' + swap.name, swap.run);
+    return nextShop(game) ? { main: repeat, extra: pick } : { main: pick, extra: repeat };
+  }
+  function resultOptions(retry, share, extra) {
     if (current().id !== 'classic-result') return;
     const option = (label, run) => action(label, () => { back(); run(); });
     modal = { title: '本局选项', actions: [
       ...(retry ? [option('同批货再试', retry)] : []),
+      ...(extra ? [option(extra.label, extra.run)] : []),
       option('分享成绩', share),
       action('返回结算', back),
     ] };
@@ -273,7 +451,6 @@ export function createStation(host) {
       vehicles.find((v) => v.id === (p.vehicle ?? state.preferred.vehicle)) ?? vehicles[0];
     const owned = vehicles.filter((v) => canUseVehicle(state, v.id));
     const sections = () => activities.sections();
-    const today = haulingRecords.today();
     const data = { title: pages[p.id], list: [] },
       list = data.list;
     switch (p.id) {
@@ -281,15 +458,26 @@ export function createStation(host) {
         return {
           title: car.name,
           hero: car,
+          stars: {
+            count: stackScores.get(car.id).stars,
+            next: '海岛图鉴  ' + ports.state.seen.reduce((n, k) => n + k, 0) + '/18',
+          },
+          showChart: () => startStack(false, true),
           list: [],
           homeActions: [
-            action('开始搬运', () => begin({ kind: 'classic', vehicle: car.id }), '', null, true),
-            action('换车', () => go('garage')),
+            action('开始搬运', openStack, '', null, true),
+            action('换车', () => openGarage()),
             action('更多', () => go('more')),
           ],
         };
-      case 'more':
+      case 'more': {
+        const today = haulingRecords.today();
         list.push(
+          action('同款拼单', () => begin({kind:'bundle',vehicle:car.id}), '十二手，凑齐三件同款发货'),
+          action('30 手挑战', () => startStack(false, false, 'challenge'), '限 30 手集齐三冠，送达后可连航'),
+          action('最后一钩', openHook, '残局练习 · 剩一颗心，合出皇冠小橘'),
+          action('接店铺订单', () => chooseShop(car.id), '百货铺收不同款，批发站收成对的货'),
+          action('自由搬运', () => begin({ kind: 'classic', vehicle: car.id }), '不限件数，自选路线发车'),
           action('每日搬运单', () => begin({ kind: 'daily', order: dailyOrder() }),
             today ? '今日最佳 ¥' + today.best.score : '每天一组固定货物'),
           action('装货练习', () => go('training'), '搭桥、重心与平衡'),
@@ -303,6 +491,7 @@ export function createStation(host) {
             host.shop(car.id);
           }));
         break;
+      }
       case 'challenge-hub':
         list.push(
           action('好友同货', () => setup('friend', { order: p.invite ?? friendOrder() }),
@@ -331,18 +520,28 @@ export function createStation(host) {
         return challengeModel(p, car);
       case 'garage':
         data.description = '累计运费 ¥' + state.total;
+        data.garage = p.garage;
+        data.total = state.total;
+        data.stars = state.rescueStars ?? 0;
+        data.fromRun = stack.at(-2)?.id === 'rescue';
+        if (p.cards) {
+          data.list = p.cards;
+          for (const item of p.cards) item.trial=scores.best(item.vehicle.id);
+          break;
+        }
+        p.cards=list;
         for (const v of vehicles) {
           const currentCar = v.id === state.preferred.vehicle;
           const best = records.best(v.id);
           const detail = owned.includes(v)
             ? [currentCar ? '当前车辆' : v.subtitle, best ? '最佳 ¥' + best : ''].filter(Boolean).join(' · ')
-            : '还差 ¥' + (v.unlockAt - state.total) + ' 解锁';
+            : '还差 ¥' + (v.unlockAt - state.total) + ' 或 ' + (v.rescueGoal-data.stars) + ' 星';
           const select = () => {
-            career.prefer({ vehicle: v.id });
-            back();
+            p.garage.browse(vehicles.indexOf(v));
+            p.garage.equip();
           };
           const row = !owned.includes(v) || currentCar ? info(v.name, detail) : action(v.name, select, detail);
-          list.push({ ...row, vehicle: v });
+          list.push({ ...row, vehicle: v, owned:owned.includes(v), best, stackBest:stackScores.get(v.id).best, trial:scores.best(v.id), stars: owned.includes(v) ? bundleStars.get(v.id) : null });
         }
         break;
       case 'activity-hub':
@@ -385,7 +584,12 @@ export function createStation(host) {
       case 'records': {
         for (const v of vehicles) {
           const best = records.best(v.id);
-          if (best) list.push(info(v.name, '最佳 ¥' + best));
+          const stackRow=stackScores.get(v.id);
+          if(stackRow.best) list.push(info('叠箱 · '+v.name, '最佳 ¥'+stackRow.best+' · 最高 '+stackRow.chain+' 连 · '+stackRow.stars+'/3 星'));
+          if (best) {
+            const stars = bundleStars.get(v.id);
+            list.push(info(v.name, `最佳 ¥${best} · 拼单 ${stars.count}/3 星 · ${stars.next}`));
+          }
         }
         for (const s of skillCards(state, skillRecords.get))
           if (s.record) list.push(info(s.challenge.title, '练习最佳 ¥' + s.record.best));
@@ -407,11 +611,23 @@ export function createStation(host) {
   }
   return {
     model,
+    openRescue,
+    openStack,
+    openHook,
+    openGarage,
+    get stackGame(){return current().stackGame;},
+    get garage() { return current().garage; },
+    get animated() { return current().stackGame ?? current().garage ?? current().run; },
+    get rescue() { return current().id === 'rescue' ? current().run : null; },
     back,
     tab,
     phase,
     pause,
     chooseDelivery,
+    chooseRestock,
+    chooseShop,
+    shopActions,
+    finishBundles: bundleStars.finish,
     resultOptions,
     returnFromRun,
     reselect() {

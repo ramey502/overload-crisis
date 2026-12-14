@@ -4,7 +4,8 @@ import { configureArt, uiRects } from '../src/art-textures.mjs';
 import { P3_FLAGS } from '../src/p3-flags.mjs';
 
 export const NATIVE_ART = [
-  'yard',
+  'yard-mobile',
+  'rescue-quays',
   'parcels',
   'interface',
   'cargo-foam',
@@ -15,16 +16,30 @@ export const NATIVE_ART = [
   'cargo-basket',
   'cargo-fridge',
   'cargo-gramophone',
-  'wide-cart',
-  'tricycle',
-  'shortbed',
+  'rescue-ships',
+  'rescue-workshop',
+  'rescue-stack',
+  'rescue-coral',
+  'rescue-island',
   'logo-overload',
+  'rescue-cat',
+  'rescue-badges',
+  'rescue-cargo',
+  'rescue-harbor',
+  'rescue-harbor-sunset',
+  'rescue-harbor-night',
+  'rescue-route',
   ...(P3_FLAGS.cosmeticsEnabled ? ['night-market'] : []),
 ];
 
+// The two large opaque backdrops use JPEG. Transparent sprites stay PNG.
+export function nativeImageFile(name) {
+  return name + (['rescue-quays', 'yard-mobile'].includes(name) ? '.jpg' : '.png');
+}
+
 export async function loadNativeArt(platform) {
-  const baseArt = NATIVE_ART.filter(name => name !== 'night-market');
-  const loaded = await Promise.all(baseArt.map(name => platform.image(`assets/${name}.png`)));
+  const baseArt = NATIVE_ART.filter((name) => name !== 'night-market');
+  const loaded = await Promise.all(baseArt.map((name) => platform.image('assets/' + nativeImageFile(name))));
   const images = Object.fromEntries(baseArt.map((name, i) => [name, loaded[i]]));
   configureArt(
     images.parcels,
@@ -39,7 +54,7 @@ export async function loadNativeArt(platform) {
       fridge: images['cargo-fridge'],
       gramophone: images['cargo-gramophone'],
     },
-    { flatbed: images['wide-cart'], tricycle: images.tricycle, shortbed: images.shortbed },
+    { fleet: images['rescue-ships'] },
   );
   const sprites = {};
   function slice(image, rect) {
@@ -50,7 +65,21 @@ export async function loadNativeArt(platform) {
     return canvas;
   }
   for (const [name, rect] of Object.entries(uiRects)) sprites[name] = slice(images.interface, rect);
+  sprites.quays = images['rescue-quays'];
+  sprites.stacks = [images['rescue-stack'], images['rescue-coral'], images['rescue-island']];
   sprites.logo = images['logo-overload'];
-  sprites.yard = images.yard;
-  return lazyNight(sprites, P3_FLAGS.cosmeticsEnabled, () => platform.image('assets/night-market.png'));
+  sprites.badges = images['rescue-badges'];
+  sprites.kitten = images['rescue-cat'];
+  sprites.cargo = images['rescue-cargo'];
+  sprites.piers = [
+    images['rescue-harbor'],
+    images['rescue-harbor-sunset'],
+    images['rescue-harbor-night'],
+    images['rescue-workshop'],
+  ];
+  sprites.route = images['rescue-route'];
+  sprites.yard = images['yard-mobile'];
+  return lazyNight(sprites, P3_FLAGS.cosmeticsEnabled, () =>
+    platform.image('assets/night-market.png'),
+  );
 }

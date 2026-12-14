@@ -17,8 +17,11 @@ import { runSetup } from './routes.mjs';
 import { expandedSupply, freight, geometryPair, packingFreight, packingPair } from './loading-freight.mjs';
 import { floorLockTarget, shapeFit } from './shape-fits.mjs';
 import { createSack } from './soft-freight.mjs';
+import {createCargoBed} from './cargo-bed.mjs';
 import { DELIVERY_ROUTES, roadMotion } from './delivery-routes.mjs';
 import { loadMoment } from './load-balance.mjs';
+import { sellToShop } from './shops.mjs';
+import { createBundles, restockChoices } from './bundles.mjs';
 export { SHAPES, parcelPose } from './shapes.mjs';
 export const WIDTH = 360;
 export const HEIGHT = 492;
@@ -60,7 +63,8 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
   const landingOrders = options.landingOrders === true;
   const geometryFreight = options.geometryFreight === true;
   const deliveryRun = options.deliveryRun === true;
-  const cargoBed = deliveryRun ? vehicle.cargoBed : null;
+  const cargoBed = deliveryRun ? vehicle.deliveryBed ?? vehicle.cargoBed : null;
+  const bundles = options.bundleRun ? createBundles(options.shop, options.firstStop) : null;
   let lastPlacement = null;
   let movingCargo = false;
   let bank = 0, nextBankSample = 0, bankTarget = 0;
@@ -78,30 +82,8 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
     velocityIterations: 8,
   });
   engine.gravity.scale = 0.0015;
-  const deck = Bodies.rectangle(180, DECK_Y + 8, vehicle.deckWidth, 16, {
-    isStatic: true,
-    friction: 0.85,
-    frictionStatic: 1.2,
-    label: 'deck',
-  });
-  const supports = [deck];
-  const rail = (x, width, height, label = 'rail') => Bodies.rectangle(
-    x, DECK_Y - height / 2, width, height,
-    { isStatic: true, friction: 0.85, frictionStatic: 1.2, label },
-  );
-  if (cargoBed?.type === 'recess') {
-    const sideWidth = (vehicle.deckWidth - cargoBed.opening) / 2;
-    for (const side of [-1, 1])
-      supports.push(rail(180 + side * (cargoBed.opening + sideWidth) / 2, sideWidth, cargoBed.height, 'bed-platform'));
-  }
-  if (vehicle.railHeight) {
-    const width = cargoBed?.type === 'bin' ? cargoBed.width : vehicle.railWidth;
-    const heights = cargoBed?.type === 'bin' ? cargoBed.heights : [vehicle.railHeight, vehicle.railHeight];
-    heights.forEach((height, i) => supports.push(rail(180 + (i ? 1 : -1) * (vehicle.deckWidth - width) / 2, width, height)));
-  }
-  const divider = cargoBed?.type === 'divider' ? rail(cargoBed.start, cargoBed.width, cargoBed.height, 'divider') : null;
-  if (divider) supports.push(divider);
-  Composite.add(engine.world, supports);
+  const { deck, supports, divider } = createCargoBed(Bodies,vehicle,cargoBed,DECK_Y);
+  Composite.add(engine.world,supports);
   const tier = freightTier(vehicle.tier);
   const opening = openingPair(runSeed, tier.level);
   const pairs = [options.orderOffers?.[0] ?? (deliveryRun ? packingPair(0, runSeed, opening, vehicle)
@@ -149,10 +131,23 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
       const current = pairs.length;
       const regular = options.orderOffers?.[current] ??
         (supply ? supply.pair(current, () => standardPair(current, current < 2)) : standardPair(current));
-      pairs.push(deliveryRun ? packingPair(current, runSeed, regular, vehicle) : geometryFreight ? geometryPair(current, regular) : regular);
+      pairs.push(deliveryRun && !bundles ? packingPair(current, runSeed, regular, vehicle) : geometryFreight ? geometryPair(current, regular) : regular);
     }
     return pairs[round];
   };
+  function releaseShipment(game, { group, ...receipt }) {
+    const items = group.map(p => ({ shape: p.shape, ...parcelPose(p) }));
+    for (const p of group) {
+      p.shipped = true;
+      p.secured = true;
+      Composite.remove(engine.world, p.soft ? [...p.soft.nodes, ...p.soft.constraints] : p.body);
+    }
+    for (const p of game.cargo)
+      for (const piece of p.soft?.nodes ?? [p.body]) Sleeping.set(piece, false);
+    game.events.push({ type: 'shipment', items, ...receipt });
+    lastPlacement = null;
+    movingCargo = false;
+  }
   function place(game, shape, x, y, angle, previous = null) {
     if (!shape || ![x, y, angle].every(Number.isFinite)) return false;
     const position = game.placement(shape, x, y, angle, previous);
@@ -184,6 +179,10 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
     game.phaseTime = 0;
     game.calmTime = 0;
     game.events.push({ type: previous ? 'move' : 'drop', parcel });
+    if (bundles && !bundles.shop && !previous) {
+      const shipment = bundles.dispatch(game, parcel);
+      if (shipment) releaseShipment(game, shipment);
+    }
     feedback.begin(game);
     return true;
   }
@@ -197,6 +196,7 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
       : deliveryRun ? [...new Set([...(supply?.pool ?? tier.pool), ...packingFreight])] : supply?.pool ?? tier.pool,
     geometryFreight,
     deliveryRun,
+    bundles,
     cargoBed,
     divider,
     movedDivider: false,
@@ -225,7 +225,10 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
       return offersAt(this.placed + 1);
     },
     get cargo() {
-      return this.parcels.filter((p) => !p.lost);
+      return this.parcels.filter((p) => !p.lost && !p.shipped);
+    },
+    get delivered() {
+      return this.cargo.filter((p) => p.secured).length + (bundles?.sent ?? 0);
     },
     get roadProgress() {
       return this.driving && this.phaseTime < this.route.duration ? this.phaseTime / this.route.duration : null;
@@ -265,7 +268,7 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
         ? Math.floor(this.freightScore * (this.brakedBump < 0 ? this.route.premium : this.route.brakePremium)) : 0;
     },
     get score() {
-      return this.freightScore + this.roadBonus;
+      return this.freightScore + this.roadBonus + (bundles?.banked ?? 0);
     },
     get landingBonus() {
       return this.cargo.reduce((sum, p) => sum + (p.landingBonus ?? 0), 0);
@@ -333,6 +336,22 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
       if (this.phase !== 'ready') return false;
       const shape = this.offers.find((s) => s.id === id);
       return place(this, shape, x, y, angle);
+    },
+    sell() {
+      const shipment = sellToShop(this);
+      if (!shipment) return false;
+      releaseShipment(this, shipment);
+      this.phase = 'settling';
+      this.phaseTime = this.calmTime = 0;
+      feedback.begin(this);
+      return true;
+    },
+    restock(shape) {
+      if (!restockChoices(this).includes(shape)) return false;
+      // This replaces one turn, never the following pair or a previous receipt.
+      if (!place(this, shape, 180, 0, 0)) return false;
+      bundles.restocked = true;
+      return true;
     },
     cargoAt(point) {
       if (!deliveryRun || this.phase !== 'ready') return null;
@@ -404,14 +423,16 @@ export function createGame(Matter, seed = Date.now(), options = {}) {
       return true;
     },
     lose(parcel) {
-      if (parcel.lost) return;
+      if (parcel.lost || parcel.shipped) return;
       parcel.lost = true;
       this.lost++;
       Composite.remove(engine.world, parcel.soft ? [...parcel.soft.nodes, ...parcel.soft.constraints] : parcel.body);
       this.events.push({ type: 'lost', parcel });
     },
     step(dt = 1000 / 60) {
-      if (this.phase === 'finished') return;
+      // Stable loads wait for the next decision. A long look at the forecast
+      // must have exactly the same outcome as an immediate tap.
+      if (this.phase === 'finished' || (bundles && this.phase === 'ready')) return;
       const seconds = dt / 1000;
       this.elapsed += seconds;
       this.phaseTime += seconds;

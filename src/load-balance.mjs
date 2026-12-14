@@ -7,10 +7,10 @@ const CONTACT_MARGIN = 0.7;
 // Wheel centers, tread baseline and first rubber row below the rim in the rendered artwork.
 // The cab on the tricycle extends beyond the collision deck.
 const tireGeometry = {
-  trolley: { left: 129, right: 231, floor: 462, cut: 451 },
-  flatbed: { left: 103, right: 248, floor: 457, cut: 450 },
-  tricycle: { left: 108, right: 369, floor: 463, cut: 458 },
-  shortbed: { left: 77, right: 277, floor: 470, cut: 461 },
+  trolley: { left: 118, right: 231, floor: 462, cut: 451 },
+  flatbed: { left: 103, right: 262, floor: 457, cut: 450 },
+  tricycle: { left: 96, right: 355, floor: 463, cut: 458 },
+  shortbed: { left: 84, right: 276, floor: 470, cut: 461 },
 };
 
 export function loadMoment(game, Query, cargo = game.cargo) {

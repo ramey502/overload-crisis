@@ -12,9 +12,11 @@ export const VEHICLES = [
   {
     id: 'flatbed',
     name: '宽板车',
-    subtitle: '两边架长货，中间凹槽装小件',
+    subtitle: '整块平板，左右都能放箱子',
     deckWidth: 212,
-    cargoBed: { type: 'recess', opening: 82, height: 42 },
+    cargoBed: { type: 'platform' },
+    // The separate freight contracts and driving tests use removable supports.
+    deliveryBed: { type: 'recess', opening: 82, height: 42 },
     tier: 1,
     stageLabel: '基础箱形',
   },
@@ -28,6 +30,7 @@ export const VEHICLES = [
     cargoBed: { type: 'bin', width: 13, heights: [47, 33] },
     viewReach: 220,
     unlockAt: 300,
+    rescueGoal: 6,
     tier: 2,
     stageLabel: '体积变化',
   },
@@ -39,6 +42,7 @@ export const VEHICLES = [
     deckWidth: 280,
     cargoBed: { type: 'divider', width: 12, height: 43, start: 226, min: 84, max: 276 },
     unlockAt: 1200,
+    rescueGoal: 24,
     tier: 3,
     stageLabel: '重量重心',
   },
@@ -49,7 +53,11 @@ export function runSetup(options = {}) {
     vehicle: VEHICLES.find((v) => v.id === options.vehicle) || VEHICLES[0],
   };
 }
-export const setupOptions = (game) => ({ scene: game.scene.id, vehicle: game.vehicle.id });
+export const setupOptions = (game) => ({
+  scene: game.scene.id, vehicle: game.vehicle.id, ...(game.bundles ? { bundleRun: true } : {}),
+  ...(game.bundles?.shop ? { shop: game.bundles.shop.id } : {}),
+  ...(game.bundles?.firstStop ? { firstStop: game.bundles.firstStop } : {}),
+});
 export function recordKey(options) {
   const { scene, vehicle } = runSetup(options);
   return scene.id === 'warehouse' && vehicle.id === 'trolley'

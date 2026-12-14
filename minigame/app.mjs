@@ -1,3 +1,4 @@
+import { canPickShop, canCloseShop, shopButton } from '../src/shops.mjs';
 import {
   rotationHelp,
   ROTATION_HELP_KEY,
@@ -8,6 +9,7 @@ import {
 } from '../src/interaction.mjs';
 import { GAME_NAME } from '../src/brand.mjs';
 import { createOnboarding } from '../src/onboarding.mjs';
+import { bundleReceipt, confirmDrop, previewDrop, restockChoices } from '../src/bundles.mjs';
 import { createRiskPresentation, describeCheckout, summarizeFreight } from '../src/risk-presentation.mjs';
 import Matter from 'matter-js';
 import {
@@ -32,6 +34,7 @@ import { centerLayout } from './challenge-view.mjs';
 import { createSkillRecords, SKILL_RECORD_KEY } from '../src/skill-challenge-records.mjs';
 import { MIN_FREIGHT, MAX_FREIGHT } from '../src/shapes.mjs';
 import { createCareer, newRunId, availableSetup, canUseVehicle } from '../src/career.mjs';
+import { openRescueBook } from '../src/rescue-play.mjs';
 
 import { createP3Runtime } from '../src/p3-runtime.mjs';
 
@@ -40,7 +43,9 @@ export function sharePayload(result, imageUrl) {
     delivered = result?.delivered || 0;
   const data = {
     title:
-      score > 0
+      result?.bundle && score > 0
+        ? `《${GAME_NAME}》我送达了${delivered}件货，实收¥${score}！你能用12手超过我吗？`
+        : score > 0
         ? `《${GAME_NAME}》${result?.routeLabel ? result.routeLabel + '：' : ''}我装了${delivered}件，运费¥${score}！你能再多装一件吗？`
         : `${GAME_NAME}：你能稳稳装下几件？`,
     query: `from=result&score=${score}&delivered=${delivered}`,
@@ -73,7 +78,10 @@ export class NativeGame {
     this.transport = null;
     this.transportFinger = null;
     this.wx = platform.wx;
-    this.career = createCareer(platform.careerStorage);
+    this.career = createCareer(platform.careerStorage, openRescueBook({
+      read: (key) => this.wx.getStorageSync(key),
+      write: (key, value) => this.wx.setStorageSync(key, value),
+    }));
     this.runId = newRunId();
     this.game = createLoadingGame(Matter, seed, this.career.snapshot.preferred);
     this.dispatch = null;
@@ -173,7 +181,7 @@ export class NativeGame {
         : sharePayload(
           this.skill ? null : this.result || {
             score: this.game.score,
-            delivered: this.game.cargo.filter((p) => p.secured).length,
+            delivered: this.game.delivered,
           },
           this.result ? this.shareImage : null,
         ),
@@ -206,6 +214,7 @@ export class NativeGame {
     return this.hidden || this.layout.width > this.layout.height;
   }
   get onboardingHint() {
+    if (this.game.bundles) return null;
     if (this.dispatch || this.center.page || this.result || this.game.phase !== 'ready') return null;
     if (this.skill)
       return this.selected?.rotationHint && !this.selected.dragging && this.activePointer === null
@@ -265,20 +274,34 @@ export class NativeGame {
     const points = Array.from(event.changedTouches || []);
     if (method === 'down' && !this.menuFinger && points.length) {
       const p = points[0];
+      const label = this.stationView.controlAt(p.clientX, p.clientY)?.label;
+      this.stationView.press(label);
       this.menuFinger = {
+        label,
+        aiming:this.stationView.aim(label,p.clientX,'start'),
         id: p.identifier,
         start: p.clientY,
         y: p.clientY,
         x: p.clientX,
         moved: false,
       };
-    } else if (method === 'cancel') this.menuFinger = null;
+    } else if (method === 'cancel') {
+      this.stationView.aim(this.menuFinger?.label,0,'cancel');
+      this.stationView.press();
+      this.menuFinger = null;
+    }
     else {
       const f = this.menuFinger;
       const p = points.find((t) => t.identifier === f?.id);
+      if(p&&f.aiming){
+        this.stationView.aim(f.label,p.clientX,method==='up'?'end':'move');
+        if(method==='up')this.menuFinger=null;
+        return true;
+      }
       if (p && method === 'move') {
-        if (Math.hypot(p.clientX - f.x, p.clientY - f.start) > 6) f.moved = true;
+        if (Math.hypot(p.clientX - f.x, p.clientY - f.start) > (this.station.animated ? 14 : 6)) f.moved = true;
         if (f.moved) {
+          this.stationView.press();
           this.stationView.scroll(f.y - p.clientY);
           this.menuPaintedAt = null;
         }
@@ -286,8 +309,12 @@ export class NativeGame {
       }
       if (p && method === 'up') {
         this.menuFinger = null;
-        if (!f.moved && Math.hypot(p.clientX - f.x, p.clientY - f.start) < 8)
-          this.stationView.tap(p.clientX, p.clientY);
+        this.stationView.press();
+        const distance = Math.hypot(p.clientX - f.x, p.clientY - f.start);
+        if (f.moved && this.station.garage) this.stationView.swipe(p.clientX-f.x,p.clientY-f.start);
+        else if (!f.moved && this.station.animated && distance <= 14)
+          this.stationView.controls.find(c=>c.label===f.label)?.action();
+        else if (!f.moved && !this.station.animated && distance < 8) this.stationView.tap(p.clientX, p.clientY);
         this.menuPaintedAt = null;
       }
     }
@@ -317,6 +344,8 @@ export class NativeGame {
     return true;
   }
   resize() {
+    if (this.menuFinger?.aiming) this.stationView?.aim(this.menuFinger.label, 0, 'cancel');
+    this.stationView?.press();
     this.menuPaintedAt = null;
     this.menuFinger = null;
     if (this.transport) {
@@ -342,6 +371,8 @@ export class NativeGame {
     this.panelPaintedAt = null;
   }
   suspend() {
+    this.stationView?.aim(this.menuFinger?.label,0,'cancel');
+    this.stationView?.press();
     this.menuFinger = null;
     this.transportFinger = null;
     this.transport?.cancel();
@@ -366,7 +397,7 @@ export class NativeGame {
     this.readEntry(options?.query);
   }
   select(shape) {
-    if (this.game.phase !== 'ready') return;
+    if (this.game.phase !== 'ready' || !shape) return;
     if (this.selected?.shape.id !== shape.id) {
       this.selected = {
         shape,
@@ -379,6 +410,7 @@ export class NativeGame {
         age: 0,
         rotationHint: this.rotationHelp.needed,
       };
+      previewDrop(this.game, this.selected);
       this.sound.play('select');
     }
     if (!this.skill) this.onboarding.interact();
@@ -394,6 +426,7 @@ export class NativeGame {
     const pos = this.renderer.heldPlacement(s);
     s.x = pos.x;
     s.y = pos.y;
+    previewDrop(this.game, s);
     if (s.dragging && this.gesture?.point) this.updateDrag(this.gesture.point);
     if (!this.skill) this.rotationHelp.learn();
     this.selected.rotationHint = false;
@@ -487,6 +520,7 @@ export class NativeGame {
       if (contains(receipt.share, x, y)) return 'share';
       return null;
     }
+    if (this.station && contains(l.restock, x, y) && (canCloseShop(this.game) || restockChoices(this.game).length)) return 'restock';
     if (this.station && !this.skill && contains(l.pause, x, y)) return 'pause';
     if (!this.station && !this.skill && this.game.placed === 0) {
       if (this.p3.flags.liveOpsEnabled && contains(l.p3Live, x, y)) return 'p3Live';
@@ -506,6 +540,7 @@ export class NativeGame {
     }
     if (key === 'dispatchStart' || key === 'dispatchOrders')
       return !!this.dispatch && canUseVehicle(this.career.snapshot, this.dispatch.preview ?? this.dispatch.vehicle);
+    if (key === 'restock') return this.activePointer === null;
     if (key === 'checkout')
       return !describeCheckout(this.game, this.activePointer).disabled;
     if (key === 'rotate')
@@ -544,10 +579,12 @@ export class NativeGame {
         continue;
       const offer = this.layout.choices.findIndex((r) => contains(r, x, y));
       if (offer >= 0) {
+        if (!this.game.offers[offer]) continue;
+        const confirm = this.game.bundles && this.selected?.shape === this.game.offers[offer];
         this.sound.unlock();
         this.select(this.game.offers[offer]);
         this.activePointer = p.identifier;
-        this.gesture = { x, y, fromCard: true, moved: false, started: this.time };
+        this.gesture = { x, y, fromCard: true, moved: false, started: this.time, confirm, offer };
       } else if (contains(this.layout.stage, x, y)) {
         this.sound.unlock();
         const divider = grabDivider(this.game, this.renderer, x, y);
@@ -616,9 +653,18 @@ export class NativeGame {
           this.p3.panel.open(press.key === 'p3Live' ? 'live' : 'mon');
           return;
         }
+        if (press.key === 'restock') {
+          if (canCloseShop(this.game)) this.requestCheckout(true);
+          else this.station.chooseRestock(this.game, () => { this.selected = null; });
+          return;
+        }
         if (press.key === 'pause' || (this.station && press.key === 'skillExit' && !this.skillResult)) { this.station.pause(); return; }
         if (this.station && ['newRun','skillExit','center:leave'].includes(press.key)) { this.station.returnFromRun(); return; }
         if (press.key === 'restart') {
+          if (this.station && canPickShop(this.game)) {
+            this.station.shopActions(this.game, (...args) => this.restart(...args)).main.run();
+            return;
+          }
           if (this.station && this.nextLoadAvailable) this.restart(freshSeed(this.game.seed));
           else this.restart();
         }
@@ -635,7 +681,7 @@ export class NativeGame {
         if (press.key === 'rotate') this.rotate();
         if (press.key === 'checkout') this.requestCheckout();
         if (press.key === 'share') {
-          if (this.station) this.station.resultOptions(this.nextLoadAvailable ? () => this.restart() : null, () => this.share());
+          if (this.station) this.station.resultOptions(this.nextLoadAvailable ? () => this.restart() : null, () => this.share(), this.station.shopActions(this.game, (...args) => this.restart(...args)).extra);
           else this.share();
         }
         if (press.key.startsWith('skill')) this.useSkillControl(press.key);
@@ -644,12 +690,19 @@ export class NativeGame {
       if (p.identifier !== this.activePointer) continue;
       this.updateDrag(p);
       const divider = this.gesture.divider;
+      const quickDrop = this.gesture.confirm && !this.selected?.dragging &&
+        contains(this.layout.choices[this.gesture.offer], p.clientX, p.clientY);
       const drop =
         this.selected && contains(this.layout.stage, p.clientX, p.clientY) && this.gesture.moved;
       const turn =
         contains(this.layout.stage, p.clientX, p.clientY) && isRotationTap(this.gesture, this.time);
       this.activePointer = null;
       this.gesture = null;
+      if (quickDrop) {
+        if (confirmDrop(this.game, this.selected)) this.selected = null;
+        else this.notify('这里太挤了，换个位置试试', true);
+        continue;
+      }
       if (divider) {
         if (contains(this.layout.stage, p.clientX, p.clientY)) this.game.shiftDivider(divider.x);
         continue;
@@ -687,7 +740,14 @@ export class NativeGame {
       if (p.identifier === this.activePointer) this.cancelDrag();
     }
   }
-  requestCheckout() {
+  requestCheckout(early = false) {
+    if (!early && shopButton(this.game)) {
+      if (this.game.sell()) {
+        this.selected = null;
+        this.cancelDrag();
+      }
+      return;
+    }
     if (this.game.driving && this.game.phase === 'closing') {
       if (this.game.brake()) this.sound.play('stable');
       return;
@@ -881,6 +941,8 @@ export class NativeGame {
       progressAge: 0,
       routeLabel: `${this.game.scene.name} · ${this.game.vehicle.name}`,
       order: orderReceipt(transportProgress(this.game, Matter), this.orderRecords),
+      bundle: bundleReceipt(this.game),
+      bundleStars: this.station?.finishBundles(this.game),
       liveObjective: this.p3.live.challengeResult(this.p3.challenge, this.game),
       ...freight,
       landingBonus: this.game.landingBonus,
@@ -894,7 +956,7 @@ export class NativeGame {
       newBest: mastery.best > mastery.previousBest,
       previousBest: this.recordTarget,
       reason: this.game.finishReason,
-      delivered: this.game.cargo.length,
+      delivered: this.game.delivered,
       placed: this.game.placed,
     };
     this.result.newRewards = this.p3.settle(this.runId, null, null, this.result.order?.completed).length;
@@ -903,7 +965,7 @@ export class NativeGame {
     this.toast = null;
     this.pressed.clear();
     if (
-      !this.game.driving && this.departure.start(this.result.reason, this.result.delivered, this.renderer.reducedMotion)
+      !this.game.driving && this.departure.start(this.result.reason, this.game.cargo.length, this.renderer.reducedMotion)
     )
       this.sound.play('departure');
     else this.sound.play('finished');
@@ -970,7 +1032,7 @@ export class NativeGame {
       ? startHaul(Matter, challenge)
       : challenge ? startSkill(Matter, challenge, this.career.snapshot) : null;
     if (challenge && !next) return;
-    options = availableSetup(this.career.snapshot, options);
+    options = { ...availableSetup(this.career.snapshot, options), bundleRun: options.bundleRun, shop: options.shop, firstStop: options.firstStop };
     if (!challenge && !this.skill) this.career.flush();
     this.cancelDrag();
     this.pressed.clear();
@@ -1028,7 +1090,7 @@ export class NativeGame {
       if (!this.skill && e.type === 'stable' && e.bridge && latest?.shape.id === 'long')
         points = bridgeContactPoints(this.game, latest);
       if (points?.length) this.renderer.effect({ type: 'skill-bridge', points });
-      const guided = !this.skill && this.onboarding.settle(e, this.game);
+      const guided = !this.skill && !this.game.bundles && this.onboarding.settle(e, this.game);
       if (!this.risk.observe(e, guided)) continue;
       if (e.type !== 'wobble' || this.risk.notice?.kind === 'wobble') this.renderer.effect(e);
       if (guided || this.risk.notice) this.toast = null;
@@ -1037,6 +1099,12 @@ export class NativeGame {
         this.sound.play('drop');
       }
       if (e.type === 'wobble') this.sound.play('wobble', e.strength, e.heavy);
+      if (e.type === 'shipment') {
+        this.incomePulse = { started: this.time };
+        this.sound.play('rescue');
+        this.sound.play('cash');
+        this.platform.vibrate(false);
+      }
       if (e.type === 'impact') {
         this.sound.play('impact', e.speed, e.heavy);
         if (e.speed > 4) this.platform.vibrate(e.heavy);
@@ -1072,7 +1140,8 @@ export class NativeGame {
         this.pendingInvitation = null;
         this.station.invitation(entry);
       }
-      if (this.menuPaintedAt == null || now - this.menuPaintedAt >= 1000) {
+      this.station.animated?.frame(now);
+      if (this.station.animated || this.menuPaintedAt == null || now - this.menuPaintedAt >= 1000) {
         const overlaysClassic = this.station.overlaysClassic;
         if (overlaysClassic) {
           this.renderer.render(0, this.time);

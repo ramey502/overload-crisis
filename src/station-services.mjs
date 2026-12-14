@@ -1,3 +1,4 @@
+import { createBundleStars } from './bundle-stars.mjs';
 import { VEHICLES } from './routes.mjs';
 import { canUseVehicle } from './career.mjs';
 import { skillCards } from './skill-challenges.mjs';
@@ -15,9 +16,11 @@ export function createLocalStationServices({
   storage,
 }) {
   return {
+    storage,
     profile: career,
     records: {
       classic: records,
+      bundleStars: createBundleStars(storage),
       hauling: haulingRecords,
       skills: skillRecords,
       trips: () => transportRecords(storage),

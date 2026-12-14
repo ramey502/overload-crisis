@@ -11,6 +11,7 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
   let lastLayout = '',
     opener,
     lastSecond,
+    handledPress = false,
     pointer = null;
   function draw() {
     if (!panel.active || screen.hidden) return;
@@ -23,16 +24,23 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
     }
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     const style = getComputedStyle(screen);
-    panel.draw(ctx, w, h, { assets, top: parseFloat(style.paddingTop) || 0, bottom: parseFloat(style.paddingBottom) || 0 });
+    panel.draw(ctx, w, h, {
+      assets,
+      top: parseFloat(style.paddingTop) || 0,
+      bottom: parseFloat(style.paddingBottom) || 0,
+    });
+    if (panel.chapter != null && screen.dataset.chapter !== String(panel.chapter))
+      screen.dataset.chapter = panel.chapter;
     const signature = JSON.stringify(
-      panel.controls.map(({ x, y, w, h, label }) => [x, y, w, h, label]),
+      panel.controls.map(({ x, y, w, h, label, angle }) => [x, y, w, h, label, angle]),
     );
     if (lastLayout === signature) return;
     lastLayout = signature;
     const focused = buttons.contains(document.activeElement)
-      ? document.activeElement.getAttribute('aria-label') : null;
+      ? document.activeElement.getAttribute('aria-label')
+      : null;
     buttons.replaceChildren(
-      ...panel.controls.map(({ x, y, w, h, label }, i) => {
+      ...panel.controls.map(({ x, y, w, h, label, angle }, i) => {
         const b = document.createElement('button');
         b.setAttribute('aria-label', label);
         Object.assign(b.style, {
@@ -40,25 +48,66 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
           top: y + 'px',
           width: w + 'px',
           height: h + 'px',
+          transform: angle ? 'rotate(' + angle + 'rad)' : '',
         });
-        b.onclick = () => {
+        b.onclick = (e) => {
+          if (e.detail && handledPress) return; // Handled on pointerup.
           panel.controls[i]?.action();
           draw();
         };
         return b;
       }),
     );
+    if (!focused && panel.chapter != null && !screen.contains(document.activeElement)) {
+      screen.tabIndex = -1;
+      screen.focus({preventScroll:true});
+    }
     if (focused) {
-      const next = Array.from(buttons.children).find((b) => b.getAttribute('aria-label') === focused);
+      const next = Array.from(buttons.children).find(
+        (b) => b.getAttribute('aria-label') === focused,
+      );
       (next ?? buttons.firstElementChild)?.focus({ preventScroll: true });
     }
   }
+  const aim = (label,x,phase)=>panel.aim?.(label,x-screen.getBoundingClientRect().left,phase);
   screen.onpointerdown = (e) => {
-    if (pointer || !e.isPrimary) return;
-    pointer = { id: e.pointerId, start: e.clientY, y: e.clientY, moved: false };
+    if (pointer || !e.isPrimary || e.button !== 0) return;
+    const rescue = panel.chapter != null;
+    // Some touch browsers synthesize click on the new screen under the finger.
+    handledPress = rescue;
+    const label = e.target.closest('button')?.getAttribute('aria-label');
+    pointer = {
+      id: e.pointerId,
+      x: e.clientX,
+      start: e.clientY,
+      y: e.clientY,
+      moved: false,
+      label,
+      rescue,
+    };
+    if (rescue) {
+      e.preventDefault();
+      screen.setPointerCapture(e.pointerId);
+      panel.press(label);
+      pointer.aiming=aim(label,e.clientX,'start');
+      draw();
+    }
   };
   screen.onpointermove = (e) => {
+    if(!pointer && e.pointerType==='mouse' && panel.aim){
+      const label=e.target.closest('button')?.getAttribute('aria-label');
+      if(label==='投放货箱')aim(label,e.clientX,'hover');
+    }
     if (pointer?.id !== e.pointerId) return;
+    if(pointer.aiming){aim(pointer.label,e.clientX,'move');return;}
+    if (pointer.rescue) {
+      if (!pointer.moved && Math.hypot(e.clientX - pointer.x, e.clientY - pointer.start) > 14) {
+        pointer.moved = true;
+        panel.press();
+        draw();
+      }
+      return;
+    }
     if (Math.abs(e.clientY - pointer.start) > 6) pointer.moved = true;
     if (pointer.moved) {
       screen.setPointerCapture(e.pointerId);
@@ -67,15 +116,51 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
     }
     pointer.y = e.clientY;
   };
-  screen.onpointerup = screen.onpointercancel = () => {
+  function cancelPointer() {
+    if(pointer?.aiming)aim(pointer.label,pointer.x,'cancel');
+    if (pointer?.rescue) panel.press();
     pointer = null;
+  }
+  screen.onpointerup = (e) => {
+    if (pointer?.id !== e.pointerId) return;
+    const f = pointer;
+    if(f.aiming){
+      pointer=null;
+      aim(f.label,e.clientX,'end');
+      draw();
+      return;
+    }
+    cancelPointer();
+    if (!f.rescue) return;
+    if (f.moved) panel.swipe?.(e.clientX - f.x, e.clientY - f.start);
+    if (!f.moved && Math.hypot(e.clientX - f.x, e.clientY - f.start) <= 14)
+      panel.controls.find((c) => c.label === f.label)?.action();
+    draw();
   };
+  screen.onpointercancel = screen.onlostpointercapture = (e) => {
+    if (e.pointerId === pointer?.id) cancelPointer();
+  };
+  screen.oncontextmenu = (e) => {
+    if (panel.chapter != null) e.preventDefault();
+  };
+  window.addEventListener('blur', cancelPointer);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) cancelPointer();
+  });
   screen.onwheel = (e) => {
     e.preventDefault();
     panel.scroll(e.deltaY);
     draw();
   };
   screen.onkeydown = (e) => {
+    if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&panel.key?.(e.key)){
+      e.preventDefault();draw();return;
+    }
+    if ((e.key==='ArrowLeft'||e.key==='ArrowRight') && panel.swipe?.(e.key==='ArrowLeft'?60:-60,0)){
+      e.preventDefault();
+      draw();
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       panel.close();
@@ -100,17 +185,21 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
       }
     }
   };
-  window.addEventListener('resize', draw);
+  window.addEventListener('resize', () => {
+    if (pointer?.aiming) cancelPointer();
+    draw();
+  });
   return {
     open(kind, button) {
       opener = button;
       panel.open?.(kind);
       screen.hidden = !panel.active;
       draw();
-      buttons.firstElementChild?.focus({ preventScroll: true });
+      if (button || !panel.skipInitialFocus)
+        buttons.firstElementChild?.focus({ preventScroll: true });
     },
     close() {
-      pointer = null;
+      cancelPointer();
       screen.hidden = true;
       lastLayout = '';
       buttons.replaceChildren();

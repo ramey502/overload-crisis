@@ -1361,6 +1361,139 @@ test('leaving training restores the signed weekly objective and its supply versi
   app.game.destroy();
 });
 
+test('dispatch keeps the stack on a short push, reversal or interruption and credits only on release', async () => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  app.station.openStack();
+  const run = app.station.stackGame;
+  let now = 10;
+  const frame = () => app.frame(now += 40);
+  const find = label => app.stationView.controls.find(c => c.label === label);
+  const send = (kind, x, y) => host.hooks['Touch' + kind]({ changedTouches: [touch(1, x, y)] });
+  const tap = label => {
+    const c = find(label);
+    assert.ok(c, label);
+    for (const kind of ['Start', 'End']) send(kind, c.x + c.w / 2, c.y + c.h / 2);
+    frame();
+  };
+  frame();
+  assert.ok(!find('收车') && !find('撤回'));
+  assert.ok(run.drop(run.game.aimX));
+  for (let i = 0; i < 160 && run.game.busy; i++) frame();
+  const { score, boxes, next } = run.game;
+  assert.ok(score > 0);
+  const drop = find('投放货箱');
+  assert.ok(drop.y + drop.h <= find('撤回').y + 0.01);
+  tap('收车');
+  assert.ok(!find('投放货箱') && !find('撤回') && !find('调换下一箱'));
+  assert.ok(!run.drop(180));
+  const push = (kind, x) => {
+    const c = find('向右推车');
+    send(kind, x, c.y + c.h / 2);
+    frame();
+  };
+  for (const interruption of ['short', 'reverse', 'cancel', 'hide', 'resize']) {
+    push('Start', 90);
+    push('Move', interruption === 'short' ? 136 : 220);
+    assert.equal(app.career.snapshot.runs, 0);
+    if (interruption === 'cancel') push('Cancel', 220);
+    if (interruption === 'hide') {
+      host.hooks.Hide();
+      host.hooks.Show({ query: {} });
+    }
+    if (interruption === 'resize') app.resize();
+    push('End', interruption === 'short' || interruption === 'reverse' ? 136 : 220);
+    assert.equal(app.career.snapshot.runs, 0, interruption);
+    assert.equal(run.menu, 'bank');
+    assert.equal(run.dispatch.origin, null);
+  }
+  tap('继续搬运');
+  assert.equal(run.dispatch, null);
+  assert.ok(run.active && run.game.canUndo);
+  assert.equal(run.game.boxes, boxes);
+  assert.deepEqual(run.game.next, next);
+  tap('收车');
+  push('Start', 90);
+  push('Move', 210);
+  assert.ok(run.dispatch.progress >= 1);
+  push('End', 210);
+  assert.equal(app.stationView.controls.length, 0);
+  run.bank();
+  for (let i = 0; i < 30; i++) frame();
+  assert.equal(app.career.snapshot.total, score);
+  assert.equal(app.career.snapshot.runs, 1);
+  assert.equal(run.receipt.goal.remaining, 300 - score);
+  tap('再来一车');
+  assert.equal(run.dispatch, null);
+  assert.equal(run.game.moves, 0);
+  assert.ok(find('投放货箱'));
+  run.leave();
+  app.game.destroy();
+});
+
+test('stacking touch follows the finger, cancels on hide and can move a supported box in one drag', async () => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  app.station.openStack();
+  let now = 100;
+  const frame = () => app.frame(now += 40);
+  const point = (pattern) => {
+    const rect = app.stationView.controls.find(c => pattern.test(c.label));
+    assert.ok(rect, String(pattern));
+    return touch(1, rect.x + rect.w / 2, rect.y + rect.h / 2);
+  };
+  const send = (phase, p) => host.hooks['Touch' + phase]({ changedTouches: [p] });
+  const tap = (p) => {
+    send('Start', p);
+    send('End', p);
+    frame();
+  };
+  const { game } = app.station.stackGame;
+  frame();
+  const mid = point(/^投放货箱$/);
+  const right = touch(1, 267, mid.clientY);
+  send('Start', mid);
+  send('Move', right);
+  assert.ok(game.aimX > 210);
+  send('Cancel', right);
+  assert.equal(game.moves, 0);
+  send('Start', mid);
+  host.hooks.Hide();
+  host.hooks.Show({ query: {} });
+  send('End', mid);
+  frame();
+  assert.equal(game.moves, 0);
+  tap(point(/^移箱 ×/));
+  const box = point(/^吊起.+ 1$/);
+  send('Start', box);
+  assert.ok(game.held);
+  const target = touch(1, box.clientX > 195 ? 112 : 262, box.clientY);
+  send('Move', target);
+  frame();
+  send('End', target);
+  assert.equal(game.held, null);
+  assert.equal(game.moves, 0);
+  assert.equal(game.lifts, 0);
+  for (let i = 0; i < 160 && game.busy; i++) frame();
+  tap(point(/^撤回$/));
+  assert.equal(game.lifts, 1);
+  tap(mid);
+  assert.equal(game.moves, 1);
+  tap(point(/^暂停$/));
+  const frozen = game.boxes.at(-1).body.position.y;
+  frame();
+  assert.equal(game.boxes.at(-1).body.position.y, frozen);
+  tap(point(/^继续搬运$/));
+  for (let i = 0; i < 160 && game.busy; i++) frame();
+  assert.equal(game.ready, true);
+  assert.equal(app.career.snapshot.runs, 0);
+  app.station.stackGame.leave();
+  assert.equal(app.station.page, 'home');
+  app.game.destroy();
+});
+
 test('product navigation preserves the playing world on pause and returns each run to its source', async () => {
   const { installStation } = await import('../minigame/station.mjs');
   const host = nativeHost();
@@ -1411,6 +1544,10 @@ test('product navigation preserves the playing world on pause and returns each r
   assert.equal(nav.page, 'more');
   nav.tab('home');
   await choose('开始搬运');
+  assert.equal(nav.stackGame.game.vehicle.id, 'flatbed');
+  nav.stackGame.leave();
+  choose('更多');
+  await choose('同款拼单');
   app.game.pairs[0] = [SHAPES[1], SHAPES[0]];
   assert.ok(app.game.drop('flat', 180, 250));
   settle(app);
@@ -1448,6 +1585,8 @@ test('product navigation preserves the playing world on pause and returns each r
   assert.ok(app.career.snapshot.paid.includes(paid.at(-1)));
   nav.returnFromRun();
   app.frame(200);
+  assert.equal(nav.page, 'more');
+  nav.back();
   assert.equal(nav.page, 'home');
   app.game.destroy();
 });
@@ -1486,4 +1625,114 @@ test('unavailable transport storage leaves other station services usable', async
     assert.equal(services.activities, p3.live);
     assert.equal(services.inventory, p3.mon);
   }
+});
+
+test('station shelf taps and one restock use native input and credit the same manifest only once', async () => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  const tap = (area) => {
+    const point = center(area);
+    host.hooks.TouchStart({ changedTouches: [point] });
+    host.hooks.TouchEnd({ changedTouches: [point] });
+  };
+  app.station.tab('more');
+  await app.station.model().list.find(row => row.label === '同款拼单').run();
+  const g = app.game;
+  const original = g.offers;
+  app.station.pause();
+  app.station.modal.actions.find(item => item.label === '拼单玩法').run();
+  assert.ok(app.station.modal.lines.some(line => line.includes('补单')));
+  app.station.back();
+  assert.equal(app.station.modal.title, '已暂停');
+  app.station.back();
+  assert.equal(app.station.modal, null);
+  const first = original.find((shape) => g.nextOffers.includes(shape));
+  for (let i = 0; i < 2; i++) {
+    const item = app.layout.choices[g.offers.indexOf(first)];
+    tap(item);
+    assert.equal(app.selected.shape, first);
+    assert.equal(g.placed, i);
+    tap(item);
+    settle(app);
+    assert.equal(g.placed, i + 1);
+  }
+  g.pairs[2] = SHAPES.filter((shape) => shape !== first).slice(0, 2);
+  tap(app.layout.restock);
+  assert.equal(app.station.modal?.kind, 'restock');
+  app.station.modal.actions.at(-1).run();
+  assert.equal(g.bundles.restocked, false);
+  tap(app.layout.restock);
+  app.station.modal.actions[0].run();
+  settle(app);
+  assert.equal(g.bundles.restocked, true);
+  assert.equal(g.bundles.count, 1);
+  assert.equal(g.score, 3 * first.value + 18);
+  assert.equal(g.cargo.length, 0);
+  assert.equal(host.saves[ONBOARDING_KEY], undefined);
+  app.requestCheckout();
+  settle(app);
+  assert.equal(app.result.delivered, 3);
+  assert.equal(app.result.score, g.score);
+  assert.match(app.result.bundle.text, /拼单 1/);
+  assert.equal(app.career.snapshot.runs, 1);
+  app.restart();
+  assert.equal(app.game.seed, g.seed);
+  assert.deepEqual(app.game.offers, original);
+  assert.equal(app.game.bundles.count, 0);
+  assert.equal(app.game.bundles.restocked, false);
+  app.game.destroy();
+});
+
+test('native receipts offer one same-shelf switch and clear the pair on a fresh order', async (t) => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  t.after(() => app.game.destroy());
+  const tap = (area) => {
+    const changedTouches = [center(area)];
+    host.hooks.TouchStart({ changedTouches });
+    host.hooks.TouchEnd({ changedTouches });
+  };
+  const play = (steps) => {
+    for (const i of steps) {
+      tap(app.layout.choices[i]);
+      tap(app.layout.choices[i]);
+      settle(app);
+    }
+    app.requestCheckout();
+    settle(app);
+    assert.equal(app.game.bundles.sent, steps.length);
+    app.requestCheckout(true);
+    settle(app);
+    for (let i = 0; i < 90 && app.departure.active; i++) app.step(1 / 60);
+    app.frame(app.time * 1000 + 17);
+    assert.ok(app.result);
+  };
+  app.station.tab('more');
+  await app.station.model().list.find(row => row.label === '同款拼单').run();
+  app.restart(6147002, { vehicle: 'trolley', shop: 'market', bundleRun: true });
+  const original = [app.game.offers, app.game.nextOffers];
+  play([0, 0, 0]);
+  assert.equal(app.result.bundle.swapLabel, '换到批发站');
+  const first = app.result.score;
+  const receipt = app.layout.compactResult;
+  tap(receipt.share);
+  assert.ok(app.station.modal.actions.some((a) => a.label === '接新订单'));
+  app.station.back();
+  tap(receipt.restart);
+  assert.equal(app.game.bundles.shop.id, 'bulk');
+  assert.equal(app.game.seed, 6147002);
+  assert.deepEqual([app.game.offers, app.game.nextOffers], original);
+  app.restart();
+  assert.equal(app.game.bundles.firstStop.score, first);
+  play([0, 1, 0, 1]);
+  assert.match(app.result.bundle.subtitle, /共交 7\/24 件/);
+  assert.equal(app.career.snapshot.runs, 2);
+  assert.equal(app.career.snapshot.total, first + app.result.score);
+  tap(receipt.restart);
+  await app.station.modal.actions[0].run();
+  assert.equal(app.game.bundles.shop.id, 'market');
+  assert.equal(app.game.bundles.firstStop, null);
+  assert.notEqual(app.game.seed, 6147002);
 });

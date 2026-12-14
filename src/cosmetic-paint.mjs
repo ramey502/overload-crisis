@@ -95,6 +95,7 @@ export function drawCargoMark(ctx, shape, id) {
 function styledVehicle(vehicle, appearance, deckY, baseDraw) {
   const key = [
     vehicle.id,
+    vehicle.deckWidth,
     appearance.vehicle,
     appearance.wheel,
     appearance.handle,
