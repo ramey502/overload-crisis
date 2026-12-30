@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>超载危机 · 微信小游戏场景分析</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f7fa;color:#173650;font:16px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+header{background:#093d59;color:white;padding:30px 0}
+main,.wrap{max-width:980px;width:92%;margin:auto}
+h1{font-size:clamp(24px,4vw,33px);margin:4px 0 8px}h2{font-size:20px;margin:24px 0 8px}
+p{margin:6px 0 10px}small{color:#8ee3d7;font-weight:600;letter-spacing:2px}
+a{color:#066a82;text-underline-offset:4px}
+header a{color:#aff6eb}
+nav{display:flex;flex-wrap:wrap;gap:7px 22px;font-size:15px}
+.tag{border-left:4px solid #0f9382;background:#e0f1ed;padding:12px 16px;margin:18px 0}
+section{background:white;border-radius:12px;border:1px solid #d6e4eb;overflow:hidden}
+.event{padding:12px 16px;display:grid;grid-template-columns:130px 215px 1fr;align-items:center;gap:6px 16px}
+.event+.event{border-top:1px solid #e2eaf0}
+button{appearance:none;font:inherit;font-size:15px;font-weight:600;text-align:left;color:#154666;background:none;border:1px solid transparent;cursor:pointer;max-width:100%;border-radius:5px;padding:4px 6px}
+button.id,code{font:14px/1.6 Menlo,Consolas,monospace;color:#006c63;background:#eef8f5}
+button:hover,button:focus-visible{border-color:#0d8076;background:#d8f4eb}
+.desc,footer{color:#465d70;font-size:14px}
+ul{margin:0;padding:14px 22px 14px 36px}
+li+li{margin-top:6px}
+footer{margin:20px 0 40px}
+output{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;border-radius:12px;background:#093d59;color:white;padding:10px 17px;max-width:90%;width:max-content;pointer-events:none}
+output:empty{display:none}
+@media(max-width:760px){.event{grid-template-columns:minmax(0,1fr) minmax(0,1.8fr);padding:11px 10px;gap:6px}.desc{grid-column:1/-1;padding:0 6px}button.id,code{font-size:12px}button{font-size:14px;min-height:38px;overflow-wrap:anywhere}}
+@media(max-width:370px){.event{grid-template-columns:1fr}.desc{grid-column:auto}}
+@media print{.event{break-inside:avoid}header{padding:0}nav,output{display:none}header,small{background:white;color:#173650}}
+</style>
+<header><div class="wrap">
+<small>超载危机　/　猫船要翻了</small>
+<h1>微信小游戏场景分析</h1>
+<p>微信公众平台 → 统计 → 基础数据 → 场景分析</p>
+<nav>
+<a href="https://mp.weixin.qq.com/" target="_blank" rel="noopener">打开微信公众平台 ↗</a>
+<a href="https://developers.weixin.qq.com/minigame/analysis/selfanalysis.html" target="_blank" rel="noopener">场景分析指南 ↗</a>
+<a href="https://developers.weixin.qq.com/minigame/dev/api/data-analysis/wx.reportUserBehaviorBranchAnalytics.html" target="_blank" rel="noopener">上报接口 ↗</a>
+</nav></div></header>
+<main>
+<p class="tag"><b>4 个场景 · 11 个分支已保存</b><br>在「场景管理」核对分支，在「数据分析」查看按日汇总的正式版数据。此页是本地速查表，点击名称或编号即可复制。</p>
+<p>微信将 <code>eventType</code> 为 1 的动作记为曝光，为 2 的动作记为点击。下方按「曝光 → 点击」列出每个分支的实际触发条件。</p>
+<h2>01　猫船航行与重玩</h2>
+<section id="play"></section>
+<p class="desc">首局按启用统计后本机首次从头玩到结算计算，含同局挑战。接手局不计首局和首次重玩。清空存储会重置记录，存储不可用时仅本次启动有效。</p>
+<h2>02　猫船好友接手</h2>
+<section id="rescue"></section>
+<p class="desc">排队收到邀请时会记录打开，静止预览不计开局。重复前台回调会合并。回传也会按邀请内容计入邀请接手或同局挑战，请勿直接相加。</p>
+<h2>03　猫船好友分享</h2>
+<section id="share"></section>
+<p class="desc">按「分享类型」筛选。1 为救船，2 为回传，3 为同局挑战，4 为无成绩的菜单转发。回传优先于救船。只有结算按钮调起分享时在查询参数中追加 <code>wxgamebranchid</code> 和 <code>wxgamebranchdim</code>。</p>
+<h2>04　猫船单局表现</h2>
+<section id="score"></section>
+<p class="desc">按「成绩数值」分 1 至 100 档，100 档合并所有取整后达到或超过 100 的值。「分享类型」和「成绩数值」均由 <code>branchDim</code> 传入，前两个场景不传此字段。</p>
+<h2>怎样看数据</h2>
+<section><ul>
+<li><b>人均开局数</b>　「开局到结算」的曝光次数 ÷ 当天该分支的曝光人数。次日留存可在微信基础数据核对。</li>
+<li><b>转化率</b>　同一分支点击次数 ÷ 曝光次数。依次可看结算率、首局快速重玩率、邀请接手率、接手救回率、回传再玩率和同局挑战开局率。保持日期与筛选条件一致，跨日转化可能分属两天。分母为零时记作暂无数据。</li>
+<li><b>分享效果</b>　按分享类型计算按钮点击次数 ÷ 按钮曝光次数。点击后可取消，实际分享成功和带回用户以微信侧统计为准。菜单只统计调起次数。</li>
+<li><b>百猫船长</b>　「单局送回数量」100 档曝光次数 ÷ 这个分支全部曝光次数，统计达标局次占比。多人多局时，局次占比和玩家占比要分开看。</li>
+<li><b>接猫数和时长</b>　每档数值乘该档曝光次数，求和后除以总曝光次数，得到分档均值。取整和截断会影响结果，建议同时看 100 档占比。</li>
+</ul></section>
+<h2>怎样验收</h2>
+<section><ul>
+<li>在「场景管理」查看上报代码，核对当前小游戏的行为分支 ID。调试页支持开发者使用开发版或体验版触发上报。本次未开启全部开发者监控。</li>
+<li>用两个测试账号依次验证开局、翻船、重开、邀请、接手、救回、回传和再次开局。检查取消分享与滑过按钮重开，确认点击、成功和好友端打开分开统计。</li>
+<li>包含上述代码的正式版上线后，次日起在「数据分析」核对各分支结果。调试和本地模拟不能确认线上入库。</li>
+</ul></section>
+<footer>微信包使用场景分析接口。仅在该接口不可用时尝试旧版实验接口，未在后台创建旧版的 16 个实验事件。正式报表使用场景分析数据。H5 不上报。</footer>
+</main><output role="status" aria-live="polite"></output>
+<script>
+const events = {
+  play: [
+    ['开局到结算','BCBgAAoXHx5d0Jt3EPxNK-','每局首次实际操作 → 翻船结算。含接手，暂停和恢复不重复计数。'],
+    ['首局快速重玩','BCBgAAoXHx5d0Jt3EPxNK9','本机首次完整结算 → 30 秒内再次从头出航，含滑动重开。']
+  ],
+  rescue: [
+    ['邀请接手','BCBgAAoXHx5d0Jt3EPxNK8','打开有效救船邀请 → 实际接手。'],
+    ['接手救回','BCBgAAoXHx5d0Jt3EPxNK7','实际接手 → 首次超过好友的翻船成绩，精确到 0.1 秒。'],
+    ['回传再玩','BCBgAAoXHx5d0Jt3EPxNK6','打开带有效多撑时长的回传 → 开始这次接手或同局挑战。'],
+    ['同局挑战','BCBgAAoXHx5d0Jt3EPxNK5','打开同局挑战 → 从头开局。含救船片段受损后转为同局挑战的情况。']
+  ],
+  share: [
+    ['分享','BCBgAAoXHx5d0Jt3EPxNK4','结算出现分享按钮 → 点按调起转发。按 1、2、3 区分类型。'],
+    ['菜单转发','BCBgAAoXHx5d0Jt3EPxNK3','只记点击。右上角菜单请求转发，类型为 1、2、3 或 4。']
+  ],
+  score: [
+    ['接猫数量','BCBgAAoXHx5d0Jt3EPxNK2','只记曝光。普通局和同局挑战结算时的累计接猫数，含初始五只和已送走的猫。接手局不计。'],
+    ['单局送回数量','BCBgAAoXHx5d0Jt3EPxNK0','只记曝光。1 档包含送回 0 只和 1 只，2 到 99 档是实数，100 档为单局送回至少 100 只。接手局不计。'],
+    ['实际航行秒数','BCBgAAoXHx5d0Jt3EPxNK1','只记曝光。结算时扣除接手前的航程，排除等待和暂停，再四舍五入为整秒，最低记 1。']
+  ]
+}
+const statusEl=document.querySelector('output')
+let hide
+async function copy(b) {
+  const value=b.textContent
+  let ok=false
+  try {await navigator.clipboard.writeText(value);ok=true}
+  catch {
+    const selection=getSelection(),range=document.createRange()
+    range.selectNodeContents(b)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    try {ok=document.execCommand('copy')} catch {}
+    if(ok)selection.removeAllRanges()
+  }
+  statusEl.textContent=ok?'已复制 '+value:'已选中名称，请手动复制'
+  clearTimeout(hide)
+  hide=setTimeout(()=>{statusEl.textContent=''},1600)
+}
+for(const [group,items] of Object.entries(events)){
+  for(const [name,id,note] of items){
+    const row=document.createElement('div')
+    row.className='event'
+    for(const value of [name,id]){
+      const b=document.createElement('button')
+      b.textContent=value
+      if(value===id)b.className='id'
+      b.title='复制 '+value
+      b.onclick=()=>copy(b)
+      row.append(b)
+    }
+    const desc=document.createElement('span')
+    desc.className='desc'
+    desc.textContent=note
+    row.append(desc)
+    document.getElementById(group).append(row)
+  }
+}
+</script>
+</html>

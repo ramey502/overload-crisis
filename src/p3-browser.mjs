@@ -69,7 +69,10 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
       (next ?? buttons.firstElementChild)?.focus({ preventScroll: true });
     }
   }
-  const aim = (label,x,phase)=>panel.aim?.(label,x-screen.getBoundingClientRect().left,phase);
+  const aim = (label, x, phase, y) => {
+    const bounds = screen.getBoundingClientRect();
+    return panel.aim?.(label, x - bounds.left, phase, y == null ? undefined : y - bounds.top);
+  };
   screen.onpointerdown = (e) => {
     if (pointer || !e.isPrimary || e.button !== 0) return;
     const rescue = panel.chapter != null;
@@ -89,7 +92,7 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
       e.preventDefault();
       screen.setPointerCapture(e.pointerId);
       panel.press(label);
-      pointer.aiming=aim(label,e.clientX,'start');
+      pointer.aiming=aim(label,e.clientX,'start',e.clientY);
       draw();
     }
   };
@@ -153,6 +156,13 @@ export function mountP3Panel(panel, assets, onReturn, id = 'p3-screen') {
     draw();
   };
   screen.onkeydown = (e) => {
+    if (pointer?.aiming) {
+      if (e.key === 'Escape') cancelPointer();
+      else {
+        if ([' ', 'Enter', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
+        return;
+      }
+    }
     if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&panel.key?.(e.key)){
       e.preventDefault();draw();return;
     }

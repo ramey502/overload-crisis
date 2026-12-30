@@ -48,17 +48,62 @@ const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 
 // Each ten hands draw from all three islands. Reserve the two unusual shapes
 // for the opening and space the wild pearls apart, even after a retry.
-export function stackManifest(seed, port = 0, batch = 0) {
+export function stackManifest(seed, port = 0, batch = 0, dynamic = false) {
   let n = (seed + Math.imul(batch, 0x9e3779b9)) >>> 0;
   const next = () => (n = (Math.imul(n, 1664525) + 1013904223) >>> 0) / 4294967296;
+  // Deal companions independently so existing seeds keep their primary cargo.
+  let side = Math.imul(seed ^ 0x85ebca6b, 0xc2b2ae35) >>> 0;
+  const coin = () => (side = (Math.imul(side, 1664525) + 1013904223) >>> 0) >>> 31;
   const queue = [];
+  const shuffle = (bag) => {
+    for (let j = bag.length - 1; j > 0; j--) {
+      const k = Math.floor(next() * (j + 1));
+      [bag[k], bag[j]] = [bag[j], bag[k]];
+    }
+    return bag;
+  };
+  // Only the open-ended voyage refills. Rotate the mix of sizes, not just
+  // their order. A double hook is one queue entry, including across swaps.
+  if (batch > 0) {
+    const groups = shuffle([[0, 1, 2], [1, 2, 3], [next() < 0.5 ? 0 : 2, 3, 4]]);
+    for (const levels of groups) {
+      const bag = shuffle(PORTS.flatMap((_, i) => levels.map(level => ({ level, port: i }))));
+      const [low, mid, high] = levels;
+      const take = level => bag.splice(bag.findIndex(b => b.level === level), 1)[0];
+      const addSide = box => {
+        box.partner = { level: box.level + 1, port: (box.port + 1 + Math.floor(next() * 2)) % 3 };
+        return box;
+      };
+      // Sometimes let players lay a base, sometimes open with a pair,
+      // sometimes send two in succession. The lower rank can grow into
+      // its neighbour. No state from the board is used to deal the queue.
+      const pattern = Math.floor(next() * 3);
+      if (pattern === 0) {
+        queue.push(take(high), take(low), addSide(take(low)));
+      } else if (pattern === 1) {
+        queue.push(addSide(take(low)), take(mid), take(high));
+      } else {
+        queue.push(take(high), addSide(take(low)), addSide(take(low)));
+      }
+      bag.unshift({ level: PEARL, port: -1 });
+      if (pattern !== 2) {
+        const b = take(low);
+        bag.splice(3 + Math.floor(next() * 3), 0, b);
+        addSide(b);
+      }
+      const at = 1 + Math.floor(next() * 3);
+      [bag[0], bag[at]] = [bag[at], bag[0]];
+      queue.push(...bag);
+    }
+    return queue;
+  }
   for (const levels of [
     [0, 1, 2],
     [0, 1, 3],
     [0, 2, 4],
   ]) {
     const bag = PORTS.flatMap((_, i) => levels.map((level) => ({ level, port: i })));
-    if (!queue.length && batch === 0) {
+    if (!queue.length) {
       const reserve = (p, l) => {
         const i = bag.findIndex((b) => b.port === p && b.level === l);
         if (i >= 0) queue.push(...bag.splice(i, 1));
@@ -67,12 +112,21 @@ export function stackManifest(seed, port = 0, batch = 0) {
       reserve(2, 1);
       reserve(1, 0);
     }
-    for (let j = bag.length - 1; j > 0; j--) {
-      const k = Math.floor(next() * (j + 1));
-      [bag[k], bag[j]] = [bag[j], bag[k]];
-    }
-    queue.push(...bag);
+    queue.push(...shuffle(bag));
     queue.splice(queue.length - 4, 0, { level: PEARL, port: -1 });
+    if (dynamic) {
+      // Let the player see the next pair while there is still time to build
+      // a landing for it. The supplies never depend on the player's board.
+      const base = queue.length - 10;
+      const pair = i => {
+        const crate = queue[base + i];
+        const level = crate.level === 0 ? 1 : crate.level - 1;
+        crate.partner = { level, port: (crate.port + 1 + coin()) % PORTS.length };
+      };
+      pair((base ? 0 : 2) + coin());
+      if (base) pair(3 + coin());
+      pair(6 + coin() + coin());
+    }
   }
   return queue;
 }
@@ -111,7 +165,8 @@ function snapshotWorld(engine, boxes, supports, deck) {
 
 export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, mode = 'endless') {
   if (lastHook) port = 0;
-  const endless = !lastHook && mode === 'endless';
+  const dynamic = !lastHook && mode === 'dynamic';
+  const endless = dynamic || (!lastHook && mode === 'endless');
   const { Engine, Bodies, Body, Composite } = Matter;
   // Expand the loading decks for the animal crates. Drawing and collisions
   // share this geometry without changing the separate freight contracts.
@@ -134,16 +189,20 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     restPose = [],
     freeze = 0,
     growth = 0,
-    growing = null;
+    growing = null,
+    attracted = null;
   let shifted = false;
   let turning = false,
     bendAt = 0,
+    bendForce = 0,
     falling = null,
+    other = null,
     impact = false;
   const game = {
     vehicle,
     port,
     endless,
+    dynamic,
     queueOffset: 0,
     sets: 0,
     crowns: [],
@@ -159,15 +218,21 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     get sheltered() {
       return game.boxes.some(isSeal);
     },
+    get balance() {
+      return load();
+    },
     get canRotate() {
-      return game.ready && game.cargo?.port === 2 && game.current === 1;
+      return game.ready && (!!game.cargo?.partner || (game.cargo?.port === 2 && game.current === 1));
     },
     get shape() {
       return boxSize(game.cargo.port, game.current, game.vertical);
     },
     rotate() {
       if (!game.canRotate) return false;
-      game.vertical = !game.vertical;
+      if (game.cargo.partner) {
+        const { level, port, partner } = game.cargo;
+        game.queue[game.moves - game.queueOffset] = { ...partner, partner: { level, port } };
+      } else game.vertical = !game.vertical;
       return true;
     },
     seed,
@@ -175,11 +240,13 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     boxes: [],
     queue: lastHook
       ? [...Array(16), ...[1, 0, 0, 1].map((level) => ({ port: 0, level }))]
-      : stackManifest(seed, port),
+      : stackManifest(seed, port, 0, dynamic),
     phase: 'ready',
     moves: 0,
     lost: 0,
     score: 0,
+    streak: 0,
+    streakBonus: 0,
     chain: 0,
     maxChain: 0,
     highest: 2,
@@ -210,7 +277,8 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       return 5 - (game.moves % 5);
     },
     get direction() {
-      return ((seed >>> 6) + Math.floor(game.moves / 5)) % 2 ? 1 : -1;
+      const turn = Math.floor((game.moves - (dynamic && turning ? 1 : 0)) / 5);
+      return ((seed >>> 6) + turn) % 2 ? 1 : -1;
     },
     get ready() {
       return game.phase === 'ready';
@@ -223,11 +291,21 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
         game.ready &&
         !game.held &&
         game.next != null &&
-        (game.current !== game.next.level || game.cargo.port !== game.next.port)
+        (game.current !== game.next.level || game.cargo.port !== game.next.port ||
+          game.cargo.partner?.level !== game.next.partner?.level ||
+          game.cargo.partner?.port !== game.next.partner?.port)
       );
     },
     get canUndo() {
-      return game.ready && !game.held && !!game.undoLeft && !!lastTurn;
+      return (game.ready || game.canRescue) && !game.held && !!game.undoLeft && !!lastTurn;
+    },
+    get canRescue() {
+      return game.phase === 'rescue';
+    },
+    acceptLoss() {
+      if (!game.canRescue) return;
+      lastTurn = null;
+      finish('lost');
     },
     get canBank() {
       return (
@@ -248,13 +326,31 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       return Math.sin(Math.PI * (age - bendAt) / BEND_TIME);
     },
     get drift() {
-      return turning ? -game.direction : 0;
+      return turning ? (dynamic ? game.direction : -game.direction) : 0;
     },
     aim(x) {
       if (!game.ready || !Number.isFinite(x)) return;
       game.aimX = limit(x);
     },
     preview,
+    // A short, disposable simulation of taking the support away. No new
+    // parcel is present yet, so only show an initial direction of motion.
+    unsupported() {
+      if (!dynamic || !game.held) return [];
+      const copy = snapshotWorld(engine, game.boxes, supports, deck);
+      const index = game.boxes.indexOf(game.held);
+      Composite.remove(copy.engine.world, copy.boxes[index].body);
+      for (let i = 0; i < 22; i++) Engine.update(copy.engine, STACK_DT);
+      const paths = [];
+      for (const [i, box] of copy.boxes.entries()) {
+        if (i === index) continue;
+        const { x, y } = box.body.position;
+        const { position } = game.boxes[i].body;
+        if (y - position.y > 6 || Math.abs(x - position.x) > 6)
+          paths.push({ box: game.boxes[i], x, y });
+      }
+      return paths;
+    },
     drop,
     undo,
     step,
@@ -268,6 +364,7 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     cancelLift() {
       game.held = null;
       game.vertical = false;
+      game.aimX = limit(game.aimX);
     },
     bank() {
       if (!game.canBank) return false;
@@ -290,7 +387,41 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     },
   };
   function limit(x) {
+    const partner = game.cargo?.partner;
+    if (partner) {
+      const half = (game.shape.w + boxSize(partner.port, partner.level).w + 3) / 2;
+      return clamp(x, deck.bounds.min.x + half - 5, deck.bounds.max.x - half + 5);
+    }
     return clamp(x, deck.bounds.min.x - 5, deck.bounds.max.x + 5);
+  }
+  // Directional offset is signed in half-deck widths. Use the centre of
+  // mass above the plank, not the single highest corner. A tall tower has
+  // more leverage in a turn; a loose crate in the air cannot tilt the bed.
+  function load() {
+    let mass = 0, moment = 0, rise = 0;
+    for (const b of game.boxes) {
+      const { position: p, mass: m } = b.body;
+      if ((released(b) && !b.touched) || p.y > 0) continue;
+      mass += m;
+      moment += (p.x - 180) * m;
+      rise += -p.y * m;
+    }
+    return {
+      bias: clamp(moment / ((mass + 2.4) * vehicle.deckWidth / 2), -1, 1),
+      height: mass ? rise / mass : 0,
+    };
+  }
+  // Aim at the centre of the spreader. Projection and release share the
+  // same offsets, even when one side carries the long otter or a pearl.
+  function hook(x) {
+    const { level, port, partner } = game.cargo;
+    const left = { x: limit(x), level, port, ...game.shape };
+    if (!partner) return left;
+    const right = { ...partner, ...boxSize(partner.port, partner.level) };
+    right.x = left.x + (left.w + 3) / 2;
+    left.x -= (right.w + 3) / 2;
+    left.partner = right;
+    return left;
   }
   function create(level, x, y, angle = 0, origin = port, startSize = cargoSize(level)) {
     const { w, h, round } = boxSize(origin, level);
@@ -346,6 +477,31 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     const flank = center + dir * gap;
     const first = game.current,
       onSide = !!(seed & 16);
+    if (dynamic) {
+      // Both tops match. On one side the new crate grows into its support.
+      // On the other it stays available to catch the next matching drop.
+      const span = vehicle.id === 'trolley' ? 67.5 : vehicle.id === 'flatbed' ? 78 : 69;
+      const near = center + dir * span;
+      const far = vehicle.id === 'shortbed' ? 269 : center - dir * span;
+      const chain = onSide ? near : far;
+      const twin = onSide ? far : near;
+      const tower = (x, base, under, animal) => {
+        const h = boxSize(under, base).h;
+        create(base, x, -h / 2, 0, under);
+        create(first, x, -h - boxSize(animal, first).h / 2, 0, animal);
+      };
+      // A 4 under a 3 must not be an octopus, which would eat the 3.
+      const highPort = first ? (port === 1 ? 2 : 1) : port;
+      tower(chain, first + 1, port, (port + 1) % PORTS.length);
+      tower(twin, first + 2, highPort, port);
+      const extra = first ? 0 : 1;
+      const sparePort = (port + 2) % PORTS.length;
+      create(extra, center, -boxSize(sparePort, extra).h / 2, 0, sparePort);
+      game.highest = first + 2;
+      game.highestPort = highPort;
+      game.aimX = seed & 4 ? chain : twin;
+      return;
+    }
     game.aimX = onSide ? flank : center;
     const base = first + 1,
       adjacent = first ? 0 : 2;
@@ -371,8 +527,22 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
   // vertices rather than centres keeps the guide usable on tilted stacks.
   function preview(x = game.aimX) {
     if (!game.ready) return null;
-    x = limit(x);
-    const { w, h, round } = game.shape;
+    const p = hook(x);
+    forecast(p);
+    if (p.partner) {
+      forecast(p.partner);
+      // A single supporting crate can be consumed only once. Mark just the
+      // earlier match when both aim lines would advertise the same target.
+      if (p.match && p.partner.match && p.target === p.partner.target) {
+        const later = p.y < p.partner.y ? p.partner : p;
+        later.result = null;
+        later.match = false;
+      }
+    }
+    return p;
+  }
+  function forecast(p) {
+    const { x, w, h, round } = p;
     const half = w / 2;
     let y = Infinity,
       target = null;
@@ -411,19 +581,10 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
         }
       }
     }
-    const result = fusion(game.cargo, target, !lastHook);
-    return {
-      x,
-      y: y - h / 2,
-      w,
-      h,
-      round,
-      level: game.current,
-      port: game.cargo.port,
-      match: !!result,
-      result,
-      target,
-    };
+    p.y = y - h / 2;
+    p.target = target;
+    p.result = fusion(p, target, !lastHook);
+    p.match = !!p.result;
   }
   function drop(x = game.aimX) {
     if (!game.ready || !Number.isFinite(x)) return false;
@@ -438,6 +599,8 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
         lifts: game.lifts,
         lost: game.lost,
         score: game.score,
+        streak: game.streak,
+        streakBonus: game.streakBonus,
         highest: game.highest,
         highestPort: game.highestPort,
         crowns: [...game.crowns],
@@ -451,33 +614,40 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
         lean: game.lean,
       },
     };
-    const { level, port: origin } = game.cargo;
+    const cargo = hook(game.aimX);
     shifted = !!game.held;
     if (shifted) {
       remove(game.held);
       if (!freeLift(game.held)) game.lifts--;
       game.held = null;
     }
-    const box = create(level, game.aimX, RELEASE_Y, game.vertical ? Math.PI / 2 : 0, origin);
+    const release = ({ level, x, port }) => {
+      const box = create(level, x, RELEASE_Y, game.vertical ? Math.PI / 2 : 0, port);
+      Body.setVelocity(box.body, { x: 0, y: 5.4 });
+      return box;
+    };
+    falling = release(cargo);
+    other = cargo.partner ? release(cargo.partner) : null;
     game.vertical = false;
-    Body.setVelocity(box.body, { x: 0, y: 5.4 });
-    falling = box;
     if (!shifted) {
+      // A miss breaks the streak. The first merge of this drop restores
+      // progress from the snapshot, once per hand regardless of cascades.
+      game.streak = 0;
       game.moves++;
       // Retain the last unplayed box, including swaps, while refilling the
       // preview. A long run and its undo snapshot each store at most 31 boxes.
       if (endless && game.moves - game.queueOffset === game.queue.length - 1) {
         const batch = (game.moves + 1) / STACK_LIMIT;
-        game.queue = [game.cargo, ...stackManifest(seed, port, batch)];
+        game.queue = [game.cargo, ...stackManifest(seed, port, batch, dynamic)];
         game.queueOffset = game.moves;
       }
     }
     game.chain = 0;
     game.phase = 'falling';
     age = quiet = freeze = growth = bendAt = 0;
-    growing = null;
+    growing = attracted = null;
     turning = impact = false;
-    events.push({ type: 'drop', level });
+    events.push({ type: 'drop', level: cargo.level });
     return true;
   }
   function undo() {
@@ -486,6 +656,13 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     game.boxes = lastTurn.world.boxes;
     game.held = null;
     Object.assign(game, lastTurn.values);
+    game.reason = '';
+    game.earnings = 0;
+    game.phase = 'ready';
+    turning = false;
+    falling = other = null;
+    // The restored hook can be wider than the crate we just lifted.
+    game.aimX = limit(game.aimX);
     game.chain = 0;
     game.undoLeft--;
     lastTurn = null;
@@ -511,7 +688,8 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     remove(b);
     const ship = lv === 5 && !lastHook;
     const firstCrown = ship && !game.crowns.includes(origin);
-    const heal = firstCrown && game.lost > 0 && game.lost < 3;
+    const comeback = endless && game.lost === 2 && (firstCrown || game.chain === 2);
+    const heal = comeback || (firstCrown && game.lost > 0 && game.lost < 3);
     if (heal) game.lost--;
     if (ship) {
       // Leave the gap immediately. Anything balanced on the pair can now chain.
@@ -522,6 +700,10 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       growing = create(lv, x, y, 0, origin, start);
       growth = 0.115;
     }
+    // Keep assisted cascades for legacy replays. In the live game the
+    // growth of a crate, gravity and contact must do the work themselves.
+    const pull = other || game.lost === 2 || (game.moves > STACK_LIMIT && game.chain > 0);
+    attracted = !ship && endless && !dynamic && pull ? nearby(growing) : null;
     freeze = ship ? 0.23 : 0.085;
     quiet = 0;
     const double = twins && !lastHook;
@@ -532,10 +714,14 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       game.undoLeft = 1;
       game.usedRing = false;
     }
-    const prize =
+    if (endless && !dynamic && !shifted && game.chain === 0) game.streak = lastTurn.values.streak + 1;
+    const boosted = !shifted && game.streak > 0 && game.streak % 3 === 0;
+    const fare =
       mergePay[lv] * (double ? 2 : 1) +
-      Math.round(mergePay[lv] * game.chain * 0.5) +
-      (complete ? SET_BONUS : 0);
+      Math.round(mergePay[lv] * game.chain * 0.5);
+    const bonus = boosted ? fare : 0;
+    const prize = fare + bonus + (complete ? SET_BONUS : 0);
+    game.streakBonus += bonus;
     game.score += prize;
     game.chain++;
     if (game.chain === 2) game.lifts = Math.min(2, game.lifts + 1);
@@ -547,6 +733,7 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     game.highest = Math.max(lv, game.highest);
     events.push({
       type: 'merge',
+      boosted,
       chain: game.chain,
       level: lv,
       port: origin,
@@ -554,6 +741,8 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       firstCrown,
       complete,
       heal,
+      comeback,
+      pull: attracted && { ...attracted.body.position },
       double,
       grab: !!result.grab,
       x,
@@ -564,21 +753,45 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       unlock,
     });
   }
+  function nearby(source) {
+    const a = source.body.position;
+    let best = null, distance = cargoSize(source.level) * 2.4;
+    for (const b of game.boxes) {
+      if (source === b || b.level !== source.level) continue;
+      const q = b.body.position;
+      const d = Math.hypot(q.x - a.x, q.y - a.y);
+      if (d >= distance || q.y > 0) continue;
+      const obstacles = [...supports,
+        ...game.boxes.filter(x => x !== b && x !== source).map(x => x.body)];
+      if (Matter.Query.ray(obstacles, a, q, source.size * 0.68).length) continue;
+      best = b;
+      distance = d;
+    }
+    return best;
+  }
+  function released(box) {
+    return box === falling || (other !== null && box === other);
+  }
   function contacts() {
     let pair = null;
     for (const p of engine.pairs.list) {
       if (!p.isActive) continue;
       const a = p.bodyA.plugin.crate,
         b = p.bodyB.plugin.crate;
-      if (!impact && (a === falling || b === falling)) {
+      if (dynamic) {
+        if (released(a) && !released(b)) a.touched = true;
+        if (released(b) && !released(a)) b.touched = true;
+      }
+      if (!impact && (released(a) || released(b))) {
+        const hit = released(a) ? a : b;
         impact = true;
-        events.push({ type: 'impact', ...falling.body.position, level: falling.level });
+        events.push({ type: 'impact', ...hit.body.position, level: hit.level });
       }
       if (!a || !b || p.collision.depth < 0.001) continue;
       if (a.body.position.y > 0 || b.body.position.y > 0) continue;
-      const first = a === falling || (b !== falling && a.body.position.y < b.body.position.y);
+      const first = released(a) || (!released(b) && a.body.position.y < b.body.position.y);
       const result = first ? fusion(a, b, !lastHook) : fusion(b, a, !lastHook);
-      if (result && (!pair || a === falling || b === falling)) pair = [a, b, result];
+      if (result && (!pair || released(a) || released(b))) pair = [a, b, result];
     }
     if (pair && !growing) merge(...pair);
   }
@@ -591,12 +804,21 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       quiet = 0;
       return;
     }
-    game.lost = Math.min(3, game.lost + 1);
-    events.push({ type: 'lost', ...box.body.position, level: box.level, reason });
+    if (game.lost < 3) {
+      game.lost++;
+      events.push({ type: 'lost', ...box.body.position, level: box.level, reason });
+    }
     remove(box);
     quiet = 0;
   }
   function finish(reason) {
+    if (dynamic && reason === 'lost' && game.undoLeft && lastTurn) {
+      // The run and its earnings are still reversible. No completion
+      // event or career credit may escape before the player's decision.
+      game.phase = 'rescue';
+      events.push({ type: 'rescue' });
+      return;
+    }
     game.phase = 'done';
     game.reason = reason;
     game.earnings = reason === 'lost' ? Math.floor(game.score / 2) : game.score;
@@ -610,6 +832,12 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     if (!shifted && !turning && game.moves % 5 === 0) {
       turning = true;
       bendAt = age;
+      if (dynamic) {
+        const { height, bias } = load();
+        const topHeavy = clamp((height - 35) / 65, 0, 1);
+        const outside = Math.max(0, bias * game.drift);
+        bendForce = 0.31 + Math.min(0.16, game.moves * 0.006) + topHeavy * 0.39 + outside * 0.32;
+      }
       quiet = 0;
       events.push({ type: 'bend', direction: game.drift });
       return;
@@ -631,8 +859,9 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     game.phase = 'landed';
     quiet = 0;
     turning = false;
-    game.lean = engine.gravity.x * 0.13;
-    falling = null;
+    if (!dynamic) game.lean = engine.gravity.x * 0.13;
+    falling = other = null;
+    game.aimX = limit(game.aimX);
   }
   function step() {
     if (!game.busy) return;
@@ -660,11 +889,24 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
       growing.h *= ratio;
       growing.size = size;
       growth -= dt;
-      if (growth <= 0) growing = null;
+      if (attracted && game.boxes.includes(attracted)) {
+        const a = growing.body, b = attracted.body;
+        const dx = b.position.x - a.position.x, dy = b.position.y - a.position.y;
+        const d = Math.hypot(dx, dy);
+        const speed = clamp((d - growing.size * 0.85) / 5, 0, 9);
+        if (speed) {
+          Body.setVelocity(a, { x: speed * dx / d, y: speed * dy / d });
+          Body.setVelocity(b, { x: -speed * dx / d, y: -speed * dy / d });
+        }
+      }
+      if (growth <= 0) growing = attracted = null;
     }
     let tilt = 0;
-    if (vehicle.cargoBed.type === 'rocker') {
-      const landed = game.boxes.filter((b) => b !== falling || impact);
+    if (dynamic) {
+      const { bias } = load();
+      tilt = bias * (vehicle.cargoBed.type === 'rocker' ? 0.22 : 0.12);
+    } else if (vehicle.cargoBed.type === 'rocker') {
+      const landed = game.boxes.filter((b) => !released(b) || impact);
       const d = landed.reduce((m, b) => m + b.body.mass, 0);
       const moment =
         landed.reduce((m, b) => m + (b.body.position.x - 180) * b.body.mass, 0) / (1 + d);
@@ -672,11 +914,13 @@ export function createStack(Matter, vehicle, seed, lastHook = false, port = 0, m
     }
     const wave = game.bump;
     const force =
-      (0.21 + 0.012 * Math.min(game.moves, endless ? 22 : STACK_LIMIT)) *
+      (dynamic ? bendForce : 0.21 + 0.012 * Math.min(game.moves, endless ? 22 : STACK_LIMIT)) *
       (game.sheltered ? 0.5 : 1);
     engine.gravity.x = tilt + wave * game.drift * force;
     engine.gravity.y = 1 - wave * 0.17;
-    game.lean += (engine.gravity.x * 0.13 - game.lean) * 0.16;
+    const lean = dynamic ? clamp(tilt * 0.9 + wave * game.drift * force * 0.21, -0.14, 0.14)
+      : engine.gravity.x * 0.13;
+    game.lean += (lean - game.lean) * 0.16;
     Engine.update(engine, STACK_DT);
     contacts();
     for (const b of [...game.boxes]) {

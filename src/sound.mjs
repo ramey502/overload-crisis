@@ -69,6 +69,16 @@ export function createSound(
     },
     play(type, strength = 1, heavy = false) {
       if (!audible()) return;
+      if (type === 'munch') {
+        const pop = 650 + strength * 63;
+        tone(pop * .68, .082, .051, 'sine', 0, pop * 1.28);
+        tone(pop * 1.75, .072, .015, 'triangle', .024, pop * 2);
+      }
+      if (type === 'rush') {
+        tone(95, .34, .065, 'triangle', 0, 510);
+        tone(392, .29, .047, 'sine', .018, 1568);
+        tone(1510, .23, .025, 'sine', .17, 1900);
+      }
       if (type === 'lower') {
         const duration = Math.min(0.85, 0.36 / strength);
         // A short latch click followed by the pitch of the unwinding cable.
@@ -96,12 +106,36 @@ export function createSound(
         tone(784, 0.18, 0.042, 'sine', 0.13);
       }
       if (type === 'select') tone(500, 0.045, 0.035, 'sine', 0, 650);
-      if(type==='merge'){
-        const root=[392,523,659,784,988,1175][Math.min(strength-1,5)];
-        tone(135,.14,.055,'sine',0,46);
-        tone(root,.23,.054,'triangle',.015,root*1.04);
-        tone(root*1.5,.32,.029,'sine',.065);
-        if(heavy)tone(root*2,.39,.025,'sine',.12);
+      if (type === 'merge') {
+        const root = [392, 523, 659, 784, 988, 1175][Math.min(strength - 1, 5)];
+        tone(heavy ? 165 : 135, 0.13, 0.076, 'sine', 0, 46);
+        tone(root, 0.19, 0.064, 'triangle', 0.008, root * 1.04);
+        tone(root * 1.5, 0.21, 0.032, 'sine', 0.036);
+        if (heavy) tone(root * 2, 0.25, 0.025, 'sine', 0.07);
+      }
+      if (type === 'cascade') {
+        // Continue the first merge's G. Keep the attack clear at 140 ms per hit.
+        const notes = [523, 659, 784, 988, 1175, 1318, 1568];
+        const step = Math.max(0, Math.min(notes.length - 1, Math.floor(strength) - 2));
+        const note = notes[step];
+        tone(heavy ? 245 : 195, 0.1, heavy ? 0.098 : 0.078, 'sine', 0, 55, 0.18);
+        tone(note, 0.13, 0.064, 'triangle', 0.006, note, 0.32);
+        tone(note * 1.5, 0.115, 0.026, 'sine', 0.026);
+        if (step || heavy) tone(note / 2, 0.16, 0.04, 'sine', 0.012);
+        if (heavy) tone(1568, 0.19, 0.027, 'sine', 0.066, 2093);
+      }
+      if (type === 'comeback') {
+        // Resolve the upward run with two heartbeat accents and a high C.
+        for (const delay of [0.035, 0.196])
+          tone(262, 0.14, 0.07, 'sine', delay, 98, 0.17);
+        tone(659, 0.16, 0.047, 'triangle', 0.046);
+        tone(784, 0.16, 0.047, 'triangle', 0.111);
+        tone(1046, 0.29, 0.057, 'sine', 0.196, 1046, 0.32);
+        if (strength >= 3) tone(1568, 0.2, 0.026, 'sine', 0.23);
+      }
+      if (type === 'jackpot') {
+        [784, 988, 1318, 1568].forEach((f, i) => tone(f, 0.22, 0.039, 'sine', 0.043 * i));
+        tone(196, 0.22, 0.072, 'triangle', 0.02, 73);
       }
       if (type === 'unpack') {
         tone(270, 0.09, 0.09, 'triangle', 0, 60);

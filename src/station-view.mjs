@@ -1,4 +1,5 @@
 import { drawStack } from './stack-view.mjs';
+import { drawRush } from './rush-view.mjs';
 import { drawRescue } from './rescue-view.mjs';
 import { drawGarage, showVehicle } from './fleet-view.mjs';
 import { enamel, badge, shape } from './rescue-ui.mjs';
@@ -12,14 +13,65 @@ const W = 360;
 const ink = '#562f21',
   muted = '#865d40',
   cream = '#fff3d4';
+
+// Use the projected, rotated body, not its screen-aligned bounding box. A
+// tap through the corner of a rolling puffer still belongs to the sky.
+function crateAt(game, layout, x, y) {
+  for (let i = game.boxes.length - 1; i >= 0; i--) {
+    const b = game.boxes[i];
+    const { position, angle } = b.body;
+    const p = layout.project(position.x, position.y);
+    const dx = (x - p.x) / layout.z;
+    const dy = (y - p.y) / layout.z;
+    if (b.round) {
+      if (Math.hypot(dx, dy) <= b.w / 2) return b;
+      continue;
+    }
+    const a = angle + layout.pose.angle;
+    const cos = Math.cos(a), sin = Math.sin(a);
+    if (Math.abs(dx * cos + dy * sin) <= b.w / 2 && Math.abs(dy * cos - dx * sin) <= b.h / 2)
+      return b;
+  }
+}
+
 export function createStationView(nav, art, inventory) {
   let controls = [],
     offset = 0,
     limit = 0,
     scale = 1,
     lastPage;
-  let board, liftStart;
-  const chapterForPage = () => nav.stackGame ? nav.stackGame.chapter : nav.garage ? (nav.garage.trial?.stage ?? 3) :
+  let board, liftStart, grab;
+
+  // Until the finger moves sideways, a press on a crate is an ordinary
+  // drop. After that threshold it can only move the crate or cancel.
+  function dragCrate(run, x, phase) {
+    const g = run.game;
+    const { box, start, aim, vertical } = grab;
+    const distance = Math.abs(x - start);
+    const threshold = Math.max(11, Math.min(20, 14 * scale));
+    const cancel = phase === 'cancel' || !run.active;
+    if (phase === 'end' || cancel) grab = null;
+    if (!cancel && distance >= threshold && !g.held && !run.liftBlocked) {
+      if (g.canLift(box)) {
+        run.crane();
+        run.pick(box);
+      } else run.liftBlocked = true;
+    }
+    if (g.held === box) {
+      run.returningLift = distance < threshold || Math.abs(board.worldX(x) - box.body.position.x) < 10;
+    }
+    if (cancel || (phase === 'end' && (run.returningLift || run.liftBlocked))) {
+      if (g.held === box) g.cancelLift();
+      g.vertical = vertical;
+      g.aim(aim);
+      run.liftBlocked = run.returningLift = false;
+      run.fallPaths = [];
+      run.cancel();
+      return true;
+    }
+    return run.liftBlocked;
+  }
+  const chapterForPage = () => nav.rush ? nav.rush.game.theme : nav.stackGame ? nav.stackGame.chapter : nav.garage ? (nav.garage.trial?.stage ?? 3) :
     nav.rescue ? Math.floor(nav.rescue.index / 5) : undefined;
   function draw(ctx, width, height, insets = {}) {
     if (!nav.active) return;
@@ -45,7 +97,7 @@ export function createStationView(nav, art, inventory) {
     }
     ctx.translate(left, 0);
     ctx.scale(scale, scale);
-    if (!nav.overlaysClassic) {
+    if (!nav.overlaysClassic && !nav.rush) {
       const chapter = chapterForPage() ?? 0;
       const port=chapter===0 && nav.stackGame?.game.port;
       const panorama = wide ? art.widePier(port?4:chapter) : null;
@@ -90,9 +142,18 @@ export function createStationView(nav, art, inventory) {
         );
       hit(label, x, y, w, h, run);
     };
+    if (nav.rush) {
+      const layout = drawRush(ctx, art, nav.rush, { top, bottom, hit, side: Math.max(0, left / scale) });
+      board = { steerX: x => ((x - left) / scale - 180) / (layout.half * .88) };
+      ctx.restore();
+      return;
+    }
     if(nav.stackGame) {
       const layout=drawStack(ctx,art,nav.stackGame,{top,bottom,hit,side:wide?left/scale:0});
-      board={worldX:x=>layout.worldX((x-left)/scale)};
+      board = {
+        worldX: x => layout.worldX((x - left) / scale),
+        crateAt: (g, x, y) => crateAt(g, layout, (x - left) / scale, y / scale),
+      };
       ctx.restore();
       return;
     }
@@ -294,8 +355,18 @@ export function createStationView(nav, art, inventory) {
   return {
     draw,
     get chapter() { return chapterForPage(); },
-    press(label='') { nav.rescue?.press(label); nav.garage?.press(label); nav.stackGame?.press(label); },
-    aim(label,x,phase) {
+    press(label='') { nav.rush?.press(label); nav.rescue?.press(label); nav.garage?.press(label); nav.stackGame?.press(label); },
+    aim(label,x,phase,y) {
+      if (nav.rush && board?.steerX && label === '左右滑动') {
+        const r = nav.rush;
+        if (phase === 'start') r.grabbed = r.active;
+        if (r.grabbed && phase !== 'cancel') r.steer(board.steerX(x));
+        if (phase === 'end' || phase === 'cancel') {
+          r.grabbed = false;
+          r.press();
+        }
+        return true;
+      }
       const run=nav.stackGame;
       if(!board||!run)return false;
       if (label === '向右推车') {
@@ -304,6 +375,13 @@ export function createStationView(nav, art, inventory) {
       }
       if(phase==='start'){
         liftStart=undefined;
+        grab = null;
+        const g = run.game;
+        if (label === '投放货箱' && Number.isFinite(y) && g.dynamic && g.ready &&
+            !g.held && run.active && !run.picking) {
+          const box = board.crateAt(g, x, y);
+          if (box) grab = { box, start: x, aim: g.aimX, vertical: g.vertical };
+        }
         if(run.picking && label?.startsWith('吊起')){
           if(!controls.find(c=>c.label===label)?.action())return false;
           liftStart=x;
@@ -324,6 +402,7 @@ export function createStationView(nav, art, inventory) {
         if(phase==='end')liftStart=undefined;
         if(tap)return true;
       }else if(label!=='投放货箱')return false;
+      if (grab && dragCrate(run, x, phase)) return true;
       if(phase==='cancel'){run.cancel();return true;}
       if(!run.game.ready||!run.active||run.picking)return true;
       run.game.aim(board.worldX(x));
@@ -332,6 +411,14 @@ export function createStationView(nav, art, inventory) {
       return true;
     },
     key(key){
+      if (nav.rush?.active) {
+        const r = nav.rush;
+        if (key === 'ArrowLeft' || key === 'ArrowRight')
+          r.steer(Math.round(r.game.target / .64) * .64 + (key === 'ArrowLeft' ? -.64 : .64));
+        else if (key === ' ') r.steer(0);
+        else return false;
+        return true;
+      }
       const run=nav.stackGame;
       if(!run?.active||run.picking)return false;
       const g=run.game;

@@ -1494,6 +1494,138 @@ test('stacking touch follows the finger, cancels on hide and can move a supporte
   app.game.destroy();
 });
 
+test('direct crate dragging previews a collapse, releases once, and preserves tap-to-drop', async () => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  app.station.openStack();
+  const run = app.station.stackGame;
+  const g = run.game;
+  assert.ok(g.dynamic);
+  let now = 100;
+  const frame = () => app.frame(now += 40);
+  const send = (phase, point) => host.hooks['Touch' + phase]({ changedTouches: [point] });
+  // Use the same projected coordinates as the two-step crane controls.
+  run.crane();
+  frame();
+  const base = app.stationView.controls.find(c => /^吊起.+ 1$/.test(c.label));
+  const start = touch(1, base.x + base.w / 2, base.y + base.h / 2);
+  const jitter = touch(1, start.clientX + 5, start.clientY);
+  const target = touch(1, start.clientX > 195 ? 112 : 262, start.clientY);
+  run.crane();
+  run.swap();
+  run.rotate();
+  assert.ok(g.vertical);
+  frame();
+  const original = g.cargo;
+  const aim = g.aimX;
+  for (const finish of ['return', 'cancel', 'pause', 'hide', 'resize', 'release']) {
+    send('Start', start);
+    send('Move', jitter);
+    assert.equal(g.held, null);
+    send('Move', target);
+    assert.equal(g.held, g.boxes[0]);
+    assert.ok(run.fallPaths.some(p => p.box === g.boxes[1]));
+    const extra = touch(2, 40, 120);
+    send('Start', extra);
+    send('Cancel', extra);
+    assert.equal(g.held, g.boxes[0]);
+    if (finish === 'return') {
+      send('Move', jitter);
+      assert.ok(run.returningLift);
+    }
+    if (finish === 'cancel') send('Cancel', target);
+    if (finish === 'pause') run.back();
+    if (finish === 'hide') {
+      host.hooks.Hide();
+      host.hooks.Show({ query: {} });
+    }
+    if (finish === 'resize') app.resize();
+    send('End', finish === 'return' ? start : target);
+    if (finish === 'pause') {
+      assert.equal(run.menu, 'pause');
+      run.back();
+    }
+    assert.equal(g.moves, 0);
+    assert.equal(g.held, null);
+    assert.equal(g.cargo, original);
+    if (finish === 'release') break;
+    assert.equal(g.lifts, 1);
+    assert.equal(g.aimX, aim);
+    assert.ok(g.vertical && g.ready && !run.picking && !run.returningLift);
+    frame();
+  }
+  assert.ok(g.busy);
+  assert.equal(g.lifts, 0);
+  for (let i = 0; i < 160 && g.busy; i++) frame();
+  run.undo();
+  frame();
+  assert.equal(g.lifts, 1);
+  send('Start', start);
+  send('Move', jitter);
+  send('End', jitter);
+  assert.equal(g.moves, 1);
+  assert.equal(g.lifts, 1);
+  run.leave();
+  app.game.destroy();
+});
+
+test('a drag without a lift does not throw the hook, while aiming from the sky still works', async () => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  app.station.openStack();
+  const run = app.station.stackGame;
+  const g = run.game;
+  run.crane();
+  app.frame(10);
+  const rect = app.stationView.controls.find(c => /^吊起.+ 1$/.test(c.label));
+  const x = rect.x + rect.w / 2;
+  run.crane();
+  g.lifts = 0;
+  app.frame(50);
+  const drag = y => {
+    const start = touch(1, x, y);
+    const end = touch(1, x > 195 ? 112 : 262, y);
+    host.hooks.TouchStart({ changedTouches: [start] });
+    host.hooks.TouchMove({ changedTouches: [end] });
+    host.hooks.TouchEnd({ changedTouches: [end] });
+  };
+  drag(rect.y + rect.h / 2);
+  assert.ok(g.ready && !g.held && !run.liftBlocked);
+  assert.equal(g.moves, 0);
+  drag(350);
+  assert.equal(g.moves, 1);
+  run.leave();
+  app.game.destroy();
+});
+
+test('last hook still aims a drop when dragging across a loaded crate', async () => {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  app.station.openHook();
+  const run = app.station.stackGame;
+  const g = run.game;
+  assert.equal(g.dynamic, false);
+  const moves = g.moves;
+  run.crane();
+  app.frame(10);
+  const rect = app.stationView.controls.find(c => /^吊起.+ 1$/.test(c.label));
+  run.crane();
+  app.frame(50);
+  const y = rect.y + rect.h / 2;
+  const target = touch(1, 100, y);
+  host.hooks.TouchStart({ changedTouches: [touch(1, rect.x + rect.w / 2, y)] });
+  host.hooks.TouchMove({ changedTouches: [target] });
+  assert.equal(g.held, null);
+  host.hooks.TouchEnd({ changedTouches: [target] });
+  assert.equal(g.moves, moves + 1);
+  assert.equal(g.lifts, 1);
+  run.leave();
+  app.game.destroy();
+});
+
 test('product navigation preserves the playing world on pause and returns each run to its source', async () => {
   const { installStation } = await import('../minigame/station.mjs');
   const host = nativeHost();
@@ -1506,7 +1638,12 @@ test('product navigation preserves the playing world on pause and returns each r
     return item.run();
   };
   assert.equal(nav.page, 'home');
-  assert.deepEqual(nav.model().homeActions.map(({ label }) => label), ['开始搬运', '换车', '更多']);
+  assert.deepEqual(nav.model().homeActions.map(({ label }) => label), ['小橘快跑', '换车', '更多']);
+  choose('小橘快跑');
+  assert.equal(nav.page, 'rush');
+  assert.equal(nav.rush.game.started, false);
+  nav.back();
+  assert.equal(nav.page, 'home');
   choose('换车');
   assert.equal(nav.model().list.find(({ label }) => label === '小三轮').run, undefined);
   choose('宽板车');
@@ -1542,10 +1679,10 @@ test('product navigation preserves the playing world on pause and returns each r
   choose('退出本局');
   choose('确认');
   assert.equal(nav.page, 'more');
-  nav.tab('home');
   await choose('开始搬运');
   assert.equal(nav.stackGame.game.vehicle.id, 'flatbed');
   nav.stackGame.leave();
+  assert.equal(nav.page, 'home');
   choose('更多');
   await choose('同款拼单');
   app.game.pairs[0] = [SHAPES[1], SHAPES[0]];
@@ -1735,4 +1872,113 @@ test('native receipts offer one same-shelf switch and clear the pair on a fresh 
   assert.equal(app.game.bundles.shop.id, 'market');
   assert.equal(app.game.bundles.firstStop, null);
   assert.notEqual(app.game.seed, 6147002);
+});
+
+async function nativeRush() {
+  const { installStation } = await import('../minigame/station.mjs');
+  const host = nativeHost();
+  const app = await startNativeGame(host.wx, () => {}, null, installStation);
+  let now = 0;
+  const frame = (ms = 50) => app.frame(now += ms);
+  const send = (phase, point) => host.hooks['Touch' + phase]({ changedTouches: [point] });
+  const point = (label, offset = 0, id = 1) => {
+    const c = app.stationView.controls.find(control => control.label === label);
+    assert.ok(c, label);
+    return touch(id, c.x + c.w * (.5 + offset), c.y + c.h / 2);
+  };
+  const tap = label => {
+    const p = point(label);
+    send('Start', p);
+    send('End', p);
+    frame();
+  };
+  frame();
+  return { host, app, frame, send, point, tap };
+}
+
+test('rush steers continuously on one finger and recovers from cancel, pause and app hide', async () => {
+  const { app, host, frame, send, point, tap } = await nativeRush();
+  app.station.openRush();
+  const run = app.station.rush, g = run.game;
+  frame();
+  const mid = point('左右滑动'), left = point('左右滑动', -.3), right = point('左右滑动', .3);
+  send('Start', mid);
+  assert.ok(g.started && run.grabbed);
+  send('Move', left);
+  for (let i = 0; i < 5; i++) frame();
+  assert.ok(g.x < -.3 && g.distance > 0);
+  const distance = g.distance;
+  send('Cancel', point('左右滑动', 0, 2));
+  send('Move', right);
+  for (let i = 0; i < 6; i++) frame();
+  assert.ok(run.grabbed && g.x > .3 && g.distance > distance);
+  send('Cancel', right);
+  assert.ok(!run.grabbed && run.active);
+  send('Move', left);
+  assert.ok(g.target > 0);
+  send('Start', left);
+  assert.ok(g.target < 0 && run.grabbed);
+  send('End', left);
+  const released = g.distance;
+  frame();
+  assert.ok(!run.grabbed && g.distance > released);
+  tap('暂停');
+  const paused = g.distance;
+  frame(2000);
+  assert.ok(run.paused && g.distance === paused);
+  tap('继续跑');
+  frame();
+  assert.ok(run.active && g.distance > paused);
+  send('Start', right);
+  const hidden = g.distance;
+  host.hooks.Hide();
+  host.hooks.Show({ query: {} });
+  send('End', left);
+  frame(5000);
+  assert.ok(run.paused && !run.grabbed && g.distance === hidden);
+  tap('继续跑');
+  send('Start', mid);
+  send('Move', left);
+  frame();
+  assert.ok(run.grabbed && g.target < 0 && g.distance > hidden);
+  send('End', left);
+  tap('暂停');
+  tap('返回大厅');
+  assert.equal(app.station.page, 'home');
+  app.game.destroy();
+});
+
+test('rush home button, natural collisions, one-tap retry and saved best use native touch controls', async () => {
+  const { app, host, frame, send, point, tap } = await nativeRush();
+  tap('小橘快跑');
+  const run = app.station.rush, first = run.game;
+  send('Start', point('左右滑动'));
+  // Drive straight into the next red box until the actual run ends.
+  for (let i = 0; i < 300 && !first.done; i++) {
+    const block = first.items.find(item => item.kind === 'block' && !item.checked);
+    if (block) send('Move', point('左右滑动', block.x * .44));
+    frame(100);
+  }
+  assert.ok(first.done && !run.grabbed);
+  assert.equal(first.lives, 0);
+  assert.equal(run.best, Math.floor(first.distance));
+  assert.equal(Number(host.saves['overload-rush-best-v1']), run.best);
+  for (let i = 0; i < 6; i++) frame(100);
+  send('End', point('再跑一次'));
+  assert.equal(run.game, first);
+  tap('再跑一次');
+  assert.ok(run.active && run.game.started);
+  assert.notEqual(run.game.seed, first.seed);
+  assert.equal(run.game.lives, 3);
+  assert.equal(run.previous, Math.floor(first.distance));
+  frame();
+  assert.ok(run.game.distance > 0 && run.game.distance < first.distance);
+  tap('暂停');
+  tap('返回大厅');
+  tap('小橘快跑');
+  assert.equal(app.station.rush.best, run.best);
+  tap('返回大厅');
+  assert.equal(app.station.page, 'home');
+  assert.equal(app.career.snapshot.runs, 0);
+  app.game.destroy();
 });

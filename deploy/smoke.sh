@@ -6,8 +6,10 @@ revision=${2:?Expected the Git commit SHA}
 
 curl -fsS --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 "$base/healthz" >/dev/null
 [[ $(curl -fsS "$base/revision.txt") == "$revision" ]]
-curl -fsS "$base/" | grep -F '超载危机' >/dev/null
-curl -fsSI "$base/src/game.mjs" | grep -Ei '^content-type: text/javascript' >/dev/null
-for asset in style.css minigame/draw.mjs assets/yard.webp assets/brand/icon-overload-512.png node_modules/matter-js/build/matter.min.js; do
-  curl -fsS "$base/$asset" >/dev/null
+html=$(curl -fsS "$base/")
+[[ $html == *'<title>超载危机 · 猫船要翻了</title>'* ]]
+[[ $html == *'catboat-record-v1'* && $html == *'data:image/png;base64,'* ]]
+[[ $html != *'<script src='* && $html != *'type="module" src='* ]]
+for old in garage.html hook.html stack.html rescue.html src/game.mjs assets/yard.webp; do
+  [[ $(curl -sS -o /dev/null -w '%{http_code}' "$base/$old") == 404 ]]
 done

@@ -18,6 +18,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - name: 检查猫船的网页和微信入口
+        run: |
+          npm run build:h5
+          npm run build:wechat
+          for file in build/h5/index.html build/wechatgame/game.js; do
+            grep -q 'catboat-record-v1' "$file"
+            if grep -q 'overload-rush-best-v1' "$file"; then exit 1; fi
+          done
 
   h5-image:
     needs: test

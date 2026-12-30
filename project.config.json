@@ -1,8 +1,8 @@
 {
-  "description": "超载危机 · 手机竖屏自由堆叠小游戏",
+  "description": "船都快翻了，大橘还在睡！",
   "miniprogramRoot": "build/wechatgame/",
   "srcMiniprogramRoot": "build/wechatgame/",
-  "projectname": "超载危机",
+  "projectname": "超载危机 · 猫船要翻了",
   "setting": {
     "es6": false,
     "postcss": true,

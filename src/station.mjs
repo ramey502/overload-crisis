@@ -1,4 +1,5 @@
 import { playStack, portLog, stackRecords } from './stack-play.mjs';
+import { playRush } from './rush-play.mjs';
 import { rescuePlay } from './rescue-play.mjs';
 import { createGarage, trialScores } from './fleet.mjs';
 import { SHOPS, nextShop, shopSwap } from './shops.mjs';
@@ -8,6 +9,7 @@ import { DELIVERY_ROUTES } from './delivery-routes.mjs';
 
 export const pages = Object.freeze({
   home: '主大厅',
+  rush: '小橘快跑',
   rescue: '小橘别翻车',
   stack: '叠箱快运',
   'classic-game': '经典装载',
@@ -67,14 +69,29 @@ export function createStation(host) {
   }
   const openStack = () => startStack(false);
   const openHook = () => startStack(true);
-  function startStack(lastHook, showChart = false, mode = 'endless') {
-    const allowed = current().id === 'home' ||
-      ((lastHook || mode === 'challenge') && current().id === 'more');
+  function openRush() {
+    if (current().id !== 'home' || modal || pending) return;
+    const rush = playRush({
+      storage: services.storage, vehicle: preferred(), sound, feedback: host.feedback,
+      exit() {
+        if (current().rush !== rush) return;
+        stack.pop();
+        clear();
+      },
+    });
+    go('rush', { rush });
+  }
+  function replayLast() {
+    const prior = stackScores.previous(preferred().id);
+    if (prior) startStack(false, false, 'dynamic', prior);
+  }
+  function startStack(lastHook, showChart = false, mode = 'dynamic', rematch) {
+    const allowed = ['home', 'more'].includes(current().id);
     if (!allowed || modal || pending || !host.Matter) return;
     const game = playStack({
       Matter: host.Matter,
       vehicle: lastHook ? vehicles.find(v => v.id === 'trolley') : preferred(),
-      sound, career, lastHook, mode, log: ports,
+      sound, career, lastHook, mode, log: ports, rematch,
       feedback: host.feedback,
       records: stackScores,
       exit() {
@@ -82,9 +99,19 @@ export function createStation(host) {
         game.destroy();
         stack.pop();
         if (mode === 'challenge' && game.receipt && current().id === 'more') stack.pop();
+        if (mode === 'dynamic' && !lastHook && current().id === 'more') stack.pop();
         clear();
       },
     });
+    if (game.game.dynamic) {
+      game.driveReward = () => {
+        const reward = game.receipt?.newVehicle;
+        if (current().stackGame !== game || !reward || !canUseVehicle(career.snapshot, reward.id)) return;
+        career.prefer({ vehicle: reward.id });
+        game.leave();
+        openStack();
+      };
+    }
     if (showChart) game.routes();
     go('stack', { stackGame: game });
   }
@@ -151,6 +178,7 @@ export function createStation(host) {
   }
   function back() {
     if (pending) return;
+    if(current().rush)return current().rush.back();
     if(current().stackGame)return current().stackGame.back();
     if(current().garage?.trial){
       current().garage.stopTrial();
@@ -463,15 +491,18 @@ export function createStation(host) {
             next: '海岛图鉴  ' + ports.state.seen.reduce((n, k) => n + k, 0) + '/18',
           },
           showChart: () => startStack(false, true),
+          rematch: stackScores.previous(car.id) && replayLast,
           list: [],
           homeActions: [
-            action('开始搬运', openStack, '', null, true),
+            action('小橘快跑', openRush, '', null, true),
             action('换车', () => openGarage()),
             action('更多', () => go('more')),
           ],
         };
       case 'more': {
         const today = haulingRecords.today();
+        list.push(action('开始搬运', openStack, '叠箱快运 · 同号合成，收集三冠'));
+        if (stackScores.previous(car.id)) list.push(action('再战上局', replayLast, '重玩上次的叠箱货物'));
         list.push(
           action('同款拼单', () => begin({kind:'bundle',vehicle:car.id}), '十二手，凑齐三件同款发货'),
           action('30 手挑战', () => startStack(false, false, 'challenge'), '限 30 手集齐三冠，送达后可连航'),
@@ -611,13 +642,15 @@ export function createStation(host) {
   }
   return {
     model,
+    openRush,
     openRescue,
     openStack,
     openHook,
     openGarage,
     get stackGame(){return current().stackGame;},
+    get rush(){return current().rush;},
     get garage() { return current().garage; },
-    get animated() { return current().stackGame ?? current().garage ?? current().run; },
+    get animated() { return current().rush ?? current().stackGame ?? current().garage ?? current().run; },
     get rescue() { return current().id === 'rescue' ? current().run : null; },
     back,
     tab,

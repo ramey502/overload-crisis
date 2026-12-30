@@ -17,11 +17,12 @@ function drop(game, x) {
 // completing two sets of crowns without banking or restoring hearts by hand.
 const path = [
   181, 181, 245, 109, 289, 113, 185, 185, 249, 249, 245, 245, 245, 273, 273, 117, 265, 197,
-  117, 265, 185, 253, 181, 181, 245, 113, 113, 177, 129, 109, 161, 97, 181, 101, 105, 241,
-  113, 121, 181, 181, 181, 241, 121, 121, 237, 189, 261, 193, 181, 257, 249, 177, 249, 181,
-  249, 249, 181, 141, 173, 173, 109, 101, 173, 241, 101, 245, 237, 173, 101, 101, 253, 245,
-  245, 109, 237, 173, 173, 245, 249, 109, 181, 117, 169, 117, 241, 117, 173, 113, 117, 137,
-  181, 133, 133, 281, 69, 225, 165, 137, 69, 289,
+  117, 265, 185, 253, 181, 181, 245, 113, 113, 177, 129, 109,
+  // From the first refill, x is the centre of the hook even when it carries two crates.
+  114, 99, 144, 169, 239, 174, 144, 104, 234, 179, 119, 209, 214, 214, 99, 84, 234, 154,
+  124, 229, 229, 179, 214, 249, 149, 249, 74, 79, 144, 169, 124, 164, 159, 234, 239, 89,
+  184, 224, 119, 214, 184, 139, 274, 259, 194, 119, 179, 164, 149, 179, 224, 249, 249,
+  104, 179, 109, 134, 159, 119, 129, 129, 244, 244, 124, 124, 189, 124, 104, 244, 184,
 ];
 
 test('endless: the next preview is always accurate, three crowns pay and leave the same stack live', () => {
@@ -32,13 +33,16 @@ test('endless: the next preview is always accurate, three crowns pay and leave t
   for (const [i, x] of path.entries()) {
     assert.deepEqual(g.cargo, reference[i]);
     assert.deepEqual(g.next, reference[i + 1]);
+    const preview = g.preview(x);
+    assert.equal(preview.partner?.port, reference[i].partner?.port);
+    assert.equal(preview.partner?.level, reference[i].partner?.level);
     const before = g.score;
     const events = drop(g, x);
     assert.ok(g.ready);
     assert.equal(g.moves, i + 1);
     assert.ok(g.queue.length <= 31);
     assert.ok(!events.some((e) => e.type === 'done'));
-    if ([27, 66].includes(g.moves)) {
+    if ([27, 74].includes(g.moves)) {
       assert.ok(events.some((e) => e.complete && e.prize >= SET_BONUS));
       assert.ok(g.score >= before + SET_BONUS);
       assert.equal(g.crowns.length, 0);
@@ -54,13 +58,74 @@ test('endless: the next preview is always accurate, three crowns pay and leave t
   g.destroy();
 });
 
+test('three consecutive scoring drops double only the third hand and undo restores progress', () => {
+  const g = createStack(Matter, VEHICLES[0], 3136, false, 1);
+  drop(g, 238);
+  drop(g, 238);
+  assert.equal(g.streak, 2);
+  assert.equal(g.score, 13);
+  const earn = () => {
+    const events = drop(g, 238);
+    assert.equal(events.filter(e => e.boosted).length, 1);
+    assert.equal(g.streak, 3);
+    assert.equal(g.streakBonus, 18);
+    assert.equal(g.score, 49);
+  };
+  earn();
+  assert.ok(g.undo());
+  assert.equal(g.score, 13);
+  assert.equal(g.streak, 2);
+  assert.equal(g.streakBonus, 0);
+  earn();
+  drop(g, 178);
+  assert.equal(g.chain, 3);
+  assert.equal(g.streak, 4);
+  assert.equal(g.streakBonus, 18);
+  for (const x of [214, 118]) {
+    assert.ok(g.swap());
+    drop(g, x);
+  }
+  assert.equal(g.streak, 6);
+  assert.equal(g.streakBonus, 54);
+  drop(g, 178);
+  assert.equal(g.streak, 0);
+  assert.equal(g.streakBonus, 54);
+  assert.ok(g.bank());
+  assert.equal(g.earnings, 295);
+  g.destroy();
+});
+
+test('lifts leave a streak alone and challenge fares keep the original rules', () => {
+  for (const mode of ['endless', 'challenge']) {
+    const g = createStack(Matter, VEHICLES[0], 3136, false, 1, mode);
+    drop(g, 238);
+    drop(g, 238);
+    const streak = mode === 'endless' ? 2 : 0;
+    assert.equal(g.streak, streak);
+    const pair = g.boxes.filter(b => b.level === 2);
+    assert.equal(pair.length, 2);
+    assert.ok(g.lift(pair[1]));
+    const events = drop(g, pair[0].body.position.x);
+    assert.ok(events.some(e => e.type === 'merge'));
+    assert.ok(!events.some(e => e.boosted));
+    assert.equal(g.streak, streak);
+    assert.equal(g.moves, 2);
+    assert.ok(g.undo());
+    drop(g, 238);
+    assert.equal(g.score, mode === 'endless' ? 49 : 31);
+    g.destroy();
+  }
+});
+
 test('a refill can be undone and repeated, and the next batch can be swapped into the current hand', () => {
   const g = createStack(Matter, VEHICLES[2], 3170);
   for (const x of path.slice(0, 58)) drop(g, x);
   assert.equal(g.sets, 1);
   const before = [g.cargo, g.next];
+  assert.ok(g.cargo.partner);
   drop(g, path[58]);
   const after = [g.cargo, g.next];
+  assert.ok(g.next.partner);
   assert.ok(g.undo());
   assert.deepEqual([g.cargo, g.next], before);
   drop(g, path[58]);
@@ -174,7 +239,7 @@ test('native audio with no context state can play the stacking and dispatch cues
     },
   }));
   sound.unlock();
-  for (const cue of ['hook', 'hoist', 'lower', 'land', 'dispatch']) {
+  for (const cue of ['hook', 'hoist', 'lower', 'land', 'cascade', 'comeback', 'jackpot', 'dispatch']) {
     const before = voices;
     sound.play(cue);
     assert.ok(voices > before);
@@ -182,6 +247,8 @@ test('native audio with no context state can play the stacking and dispatch cues
   sound.toggle();
   const n = voices;
   sound.play('land', 1, true);
+  sound.play('cascade', 4, true);
+  sound.play('comeback', 3);
   sound.play('dispatch');
   assert.equal(voices, n);
 });

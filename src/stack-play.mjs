@@ -70,8 +70,16 @@ export function portLog(storage) {
 }
 
 const key = (id) => 'overload-stack-v1-' + id;
+// A seed reproduces the load without storing the world, input history or
+// credit token. Each attempt starts empty and earns its own settlement.
+function rematchOf(game) {
+  const { seed, port, moves, earnings, reason } = game;
+  return { seed, port, moves, earnings, lost: reason === 'lost' };
+}
+
 export function stackRecords(storage) {
   const cache = new Map();
+  const rematches = new Map();
   function get(id) {
     if (cache.has(id)) return cache.get(id);
     let data;
@@ -85,8 +93,17 @@ export function stackRecords(storage) {
       chain: value(data?.chain, 30),
       stars: value(data?.stars, 3),
     };
+    const last = data?.previous;
+    if (last && value(last.seed, 0xffffffff) === last.seed &&
+        value(last.port, PORTS.length - 1) === last.port &&
+        value(last.moves) === last.moves && value(last.earnings) === last.earnings &&
+        typeof last.lost === 'boolean') rematches.set(id, last);
     cache.set(id, row);
     return row;
+  }
+  function previous(id) {
+    get(id);
+    return rematches.get(id);
   }
   function finish(g) {
     const row = get(g.vehicle.id);
@@ -95,15 +112,16 @@ export function stackRecords(storage) {
     row.chain = Math.max(row.chain, g.maxChain);
     row.stars = Math.max(row.stars, g.stars);
     cache.set(g.vehicle.id, row);
+    if (g.dynamic) rematches.set(g.vehicle.id, rematchOf(g));
     let saved = true;
     try {
-      storage.write(key(g.vehicle.id), JSON.stringify(row));
+      storage.write(key(g.vehicle.id), JSON.stringify({ ...row, previous: previous(g.vehicle.id) }));
     } catch {
       saved = false;
     }
     return { record, saved };
   }
-  return { get, finish };
+  return { get, finish, previous };
 }
 
 export function playStack({
@@ -117,11 +135,14 @@ export function playStack({
   lastHook = false,
   mode = 'endless',
   log,
-  port = log?.state.selected ?? 0,
-  seed = Date.now() >>> 0,
+  rematch,
+  port = rematch?.port ?? log?.state.selected ?? 0,
+  seed = rematch?.seed ?? (Date.now() >>> 0),
 }) {
   let last,
     acc = 0,
+    lastContact = 0,
+    lossCount = 0,
     runId;
   const run = {
     lastHook,
@@ -149,7 +170,7 @@ export function playStack({
       if (run.menu !== 'routes' || !PORTS[index]) return;
       if (index === run.game.port) return run.back();
       run.chartTarget = index;
-      if (run.game.moves || run.game.lifts !== (run.bonusLift ? 2 : 1) || run.leg > 1)
+      if (run.game.moves || run.game.score || run.game.lifts !== (run.bonusLift ? 2 : 1) || run.leg > 1)
         run.menu = 'switch';
       else run.changePort();
     },
@@ -197,6 +218,7 @@ export function playStack({
       if (sound.enabled) sound.play('select');
     },
     back() {
+      if (run.game.canRescue) return;
       run.cancel();
       if (run.receipt) return exit();
       run.dispatch = null;
@@ -205,7 +227,8 @@ export function playStack({
     },
     leave: exit,
     requestExit() {
-      run.menu = !lastHook && run.game.moves ? 'confirm' : '';
+      if (run.game.canRescue) return;
+      run.menu = !lastHook && (run.game.moves || run.game.score) ? 'confirm' : '';
       if (!run.menu) exit();
     },
     requestBank() {
@@ -248,7 +271,8 @@ export function playStack({
       feedback?.();
     },
     replay() {
-      start(run.game.seed, run.game.port, 1, 0, run.bonusLift);
+      const previous = run.game.dynamic && run.receipt ? rematchOf(run.game) : undefined;
+      start(run.game.seed, run.game.port, 1, 0, run.bonusLift, previous);
     },
     again() {
       const n = (Math.imul(run.game.seed, 1664525) + 1013904223) >>> 0;
@@ -263,13 +287,20 @@ export function playStack({
       run.press();
     },
     undo() {
-      if (run.active && !run.picking && run.game.undo()) {
+      if ((run.active || run.menu === 'rescue') && !run.picking && run.game.undo()) {
+        run.readyAt = run.time;
         run.picking = false;
         run.menu = '';
         run.cancel();
         run.effects = [];
         sound.play('rewind');
       }
+    },
+    acceptLoss() {
+      if (run.menu !== 'rescue' || !run.game.canRescue) return;
+      run.menu = '';
+      run.game.acceptLoss();
+      drain();
     },
     swap() {
       if (!run.active || run.picking) return;
@@ -287,31 +318,43 @@ export function playStack({
     pick(box) {
       if (!run.active || !run.picking || !run.game.lift(box)) return false;
       run.picking = false;
+      run.fallPaths = run.game.unsupported();
       sound.play('hoist');
       return true;
     },
     drop(x) {
       if (!run.active || run.picking || !run.game.drop(x)) return false;
+      // Let crowns finish their flight, without carrying their banner or
+      // recovery message into the next hand.
+      run.effects = run.effects
+        .filter(e => e.ship && run.time - e.start < 0.6)
+        .map(e => ({ ...e, type: 'departing' }));
+      lossCount = 0;
       run.cancel();
       acc = 0;
+      lastContact = run.time;
       drain();
       return true;
     },
     frame(now) {
       const dt = last == null ? 0 : Math.min(0.08, Math.max(0, (now - last) / 1000));
       last = now;
-      if (run.menu && run.menu !== 'bank') return;
+      if (run.menu && run.menu !== 'bank' && run.menu !== 'rescue') return;
       run.time += dt;
       if (run.menu === 'bank' && run.dispatch.origin == null)
         run.dispatch.progress *= Math.exp(-dt * 19);
       run.effects = run.effects.filter((f) => run.time - f.start < 1.05);
       if (!run.game.busy) return;
-      // Only stretch the descent. Re-evaluate at each fixed physics tick so
-      // impacts, chains and bends have the same timing on every speed setting.
+      // Keep the chosen descent speed. Spend fewer frames on the quiet
+      // tail of a roll, returning to readable timing for each new impact.
       acc += dt * 1000;
       while (run.game.busy) {
         const rate = run.game.descending ? DROP_SPEEDS[run.speed].rate
-          : run.game.phase === 'landed' ? 1 : 1.68;
+          : run.game.phase === 'landed' ? 1.75
+          : run.game.dynamic && run.game.bump > 0 ? 1.13
+          : run.game.dynamic && run.game.chain && run.time - lastContact < 0.15 ? 1.32
+          : run.game.chain >= 2 && run.time - lastContact < 0.16 ? 1.42
+          : run.time - lastContact > 0.22 ? 3.6 : 2.45;
         const cost = STACK_DT / rate;
         if (acc < cost) break;
         acc -= cost;
@@ -323,17 +366,20 @@ export function playStack({
       run.game.destroy();
     },
   };
-  function start(n, destination = port, leg = 1, freight = 0, bonusLift = false) {
-    Object.assign(run, { leg, freight, bonusLift, chartTarget: null });
+  function start(n, destination = port, leg = 1, freight = 0, bonusLift = false, previous) {
+    Object.assign(run, { leg, freight, bonusLift, chartTarget: null, previous });
     run.game?.destroy();
     runId = newRunId();
     run.game = createStack(Matter, vehicle, lastHook ? 3136 : n, lastHook, destination, mode);
+    const before = run.game.dynamic && career?.snapshot;
+    run.nextUnlock = before ? careerGoal(before) : null;
     if (bonusLift) run.game.lifts = 2;
     if (!lastHook) log?.remember(run.game);
     last = undefined;
     run.cancel();
-    run.time = acc = 0;
+    run.readyAt = run.time = acc = 0;
     run.effects = [];
+    run.fallPaths = [];
     run.menu = '';
     run.receipt = null;
     run.dispatch = null;
@@ -343,6 +389,13 @@ export function playStack({
   function drain() {
     const g = run.game;
     for (const e of g.events.splice(0)) {
+      if (e.type === 'ready') run.readyAt = run.time;
+      if (e.type === 'rescue') {
+        run.cancel();
+        run.rescueAt = run.time;
+        run.menu = 'rescue';
+      }
+      if (['impact', 'merge', 'bend', 'lost', 'save'].includes(e.type)) lastContact = run.time;
       if (e.type === 'drop') {
         if (!lastHook) log?.remember(g);
         sound.play('lower', DROP_SPEEDS[run.speed].rate, e.level === PEARL);
@@ -350,15 +403,19 @@ export function playStack({
       if (e.type === 'impact') sound.play('land', e.level, e.level === PEARL);
       if (e.type === 'merge') {
         if (!lastHook) log?.remember(g);
-        if (e.firstCrown) sound.play('stars', e.complete ? 3 : g.crowns.length);
-        sound.play('merge', e.chain, e.level >= 3);
-        if (e.chain > 1 || e.level >= 3) feedback?.();
+        if (e.chain > 1) sound.play('cascade', e.chain, e.ship);
+        else sound.play('merge', 1, e.level >= 3);
+        if (e.comeback) sound.play('comeback', e.chain);
+        else if (e.firstCrown) sound.play('stars', e.complete ? 3 : g.crowns.length);
+        else if (e.boosted && e.chain === 1) sound.play('jackpot');
+        if (e.boosted || e.chain > 1 || e.level >= 3) feedback?.();
       }
       if (e.type === 'save') {
         sound.play('spring');
         feedback?.();
       }
       if (e.type === 'lost') {
+        e.count = ++lossCount;
         sound.play('lost');
         feedback?.();
       }
@@ -382,6 +439,6 @@ export function playStack({
         run.effects.push({ ...e, start: run.time });
     }
   }
-  start(seed);
+  start(seed, port, 1, 0, false, rematch);
   return run;
 }

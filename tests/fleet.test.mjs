@@ -120,6 +120,11 @@ test('browsing and driving a locked vehicle preserve the puzzle world, undo stac
   const home = station.model();
   assert.equal(home.hero.id, 'flatbed');
   await home.homeActions[0].run();
+  assert.equal(station.page, 'rush');
+  assert.equal(station.rush.vehicle.id, 'flatbed');
+  station.rush.leave();
+  station.tab('more');
+  await station.model().list.find(row => row.label === '开始搬运').run();
   assert.equal(station.page, 'stack');
   assert.equal(station.stackGame.game.vehicle.id, 'flatbed');
   station.stackGame.leave();
@@ -222,4 +227,115 @@ test('an unavailable storage backend retains trial progress and retries on the n
   fail = false;
   assert.equal(scores.record('flatbed', 1), true);
   assert.equal(records['overload-trial-v1-flatbed'], '2');
+});
+
+function bankFirstDrop(run) {
+  const g = run.game;
+  assert.ok(g.dynamic);
+  assert.ok(run.drop(g.boxes[1].body.position.x));
+  for (let i = 0; i < 160 && g.busy; i++) run.frame(i * 40);
+  assert.ok(g.canBank && g.score > 0);
+  run.requestBank();
+  run.pushCart('start', 80);
+  run.pushCart('end', 200);
+  assert.equal(g.reason, 'bank');
+  assert.ok(run.receipt.saved);
+  return g.earnings;
+}
+
+function openingLoad(g) {
+  return {
+    vehicle: g.vehicle.id,
+    seed: g.seed,
+    port: g.port,
+    queue: structuredClone(g.queue),
+    boxes: g.boxes.map(({ port, level, body }) => [port, level, body.position.x, body.position.y]),
+  };
+}
+
+test('home rematches restore each vehicle’s last load after reload without paying the old receipt', async () => {
+  const legacy = { best: 800, chain: 4, stars: 2 };
+  const { station, career, data } = setup({ 'overload-stack-v1-trolley': JSON.stringify(legacy) });
+  const home = station.model();
+  assert.equal(home.rematch, undefined);
+  assert.equal(home.stars.count, legacy.stars);
+  await home.homeActions.find(a => a.label === '更多').run();
+  await station.model().list.find(a => a.label === '开始搬运').run();
+  const first = station.stackGame;
+  assert.ok(first.game.dynamic);
+  assert.deepEqual(first.best, legacy);
+  first.routes();
+  first.choosePort(1);
+  const load = openingLoad(first.game);
+  assert.equal(load.port, 1);
+  const paid = bankFirstDrop(first);
+  first.leave();
+  station.model().rematch();
+  const retry = station.stackGame;
+  const previous = { seed: load.seed, port: 1, moves: 1, earnings: paid, lost: false };
+  assert.deepEqual(retry.previous, previous);
+  assert.deepEqual(openingLoad(retry.game), load);
+  assert.equal(retry.game.moves, 0);
+  assert.equal(retry.game.score, 0);
+  assert.equal(retry.receipt, null);
+  retry.requestBank();
+  retry.bank();
+  retry.leave();
+  assert.equal(career.snapshot.total, paid);
+  assert.equal(career.snapshot.runs, 1);
+
+  career.prefer({ vehicle: 'flatbed' });
+  assert.equal(station.model().rematch, undefined);
+  station.openStack();
+  const other = station.stackGame;
+  other.routes();
+  other.choosePort(2);
+  const otherLoad = openingLoad(other.game);
+  const otherPaid = bankFirstDrop(other);
+  other.leave();
+  const refreshed = setup(data);
+  refreshed.station.model().rematch();
+  assert.deepEqual(openingLoad(refreshed.station.stackGame.game), otherLoad);
+  refreshed.station.stackGame.leave();
+  refreshed.career.prefer({ vehicle: 'trolley' });
+  refreshed.station.model().rematch();
+  const restored = refreshed.station.stackGame;
+  assert.ok(restored.game.dynamic);
+  assert.deepEqual(restored.previous, previous);
+  assert.deepEqual(openingLoad(restored.game), load);
+  assert.equal(refreshed.career.snapshot.total, paid + otherPaid);
+  assert.equal(refreshed.career.snapshot.runs, 2);
+  const earned = bankFirstDrop(restored);
+  restored.bank();
+  restored.leave();
+  assert.equal(refreshed.career.snapshot.total, paid + otherPaid + earned);
+  assert.equal(refreshed.career.snapshot.runs, 3);
+});
+
+test('driving a newly unlocked vehicle starts one fresh run and settles the old run only once', () => {
+  const { station, career, data } = setup({ [CAREER_KEY]: { version: 1, total: 299 } });
+  assert.ok(!canUseVehicle(career.snapshot, 'tricycle'));
+  station.openStack();
+  const old = station.stackGame;
+  const paid = bankFirstDrop(old);
+  assert.equal(old.receipt.newVehicle.id, 'tricycle');
+  old.driveReward();
+  const next = station.stackGame;
+  assert.notEqual(next, old);
+  assert.ok(next.game.dynamic);
+  assert.equal(next.game.vehicle.id, 'tricycle');
+  assert.equal(next.game.moves, 0);
+  assert.equal(next.game.score, 0);
+  assert.equal(next.receipt, null);
+  old.driveReward();
+  old.bank();
+  assert.equal(station.stackGame, next);
+  assert.equal(career.snapshot.total, 299 + paid);
+  assert.equal(career.snapshot.runs, 1);
+  next.leave();
+  const refreshed = setup(data);
+  assert.equal(refreshed.station.model().hero.id, 'tricycle');
+  assert.equal(refreshed.station.model().rematch, undefined);
+  assert.equal(refreshed.career.snapshot.total, 299 + paid);
+  assert.equal(refreshed.career.snapshot.runs, 1);
 });

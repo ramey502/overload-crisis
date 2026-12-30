@@ -1221,6 +1221,7 @@ function suspendIfNeeded() {
   accumulator = 0;
   lastTime = 0;
   if (suspended) {
+    station?.rush?.pause();
     risk.clear();
     renderer.clearWobble();
     visibleRiskNotice();
@@ -1234,6 +1235,7 @@ function suspendIfNeeded() {
 }
 document.addEventListener('visibilitychange', suspendIfNeeded);
 window.addEventListener('blur', () => {
+  station?.rush?.pause();
   suspended = true;
   risk.clear();
   renderer.clearWobble();
@@ -1325,7 +1327,7 @@ function syncStation() {
   const opener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : undefined;
   $('app').dataset.page = station.page;
   screen.inert = p3.panel.active;
-  screen.setAttribute('aria-label', station.modal?.title ?? (station.stackGame ? '叠箱快运，左右拖动瞄准，同数字相碰就合成' : station.garage ? '海港车库' : station.rescue ? '小橘别翻车，点掉纸箱，让小橘落在绿垫上' : '搬运站'));
+  screen.setAttribute('aria-label', station.modal?.title ?? (station.rush ? '小橘快跑，左右滑动吃金鱼、躲红箱，超载时撞飞红箱' : station.stackGame ? '叠箱快运，左右拖动瞄准，同数字相碰就合成' : station.garage ? '海港车库' : station.rescue ? '小橘别翻车，点掉纸箱，让小橘落在绿垫上' : '搬运站'));
   if (station.modal) {
     screen.setAttribute('role', 'dialog');
     screen.setAttribute('aria-modal', 'true');
@@ -1376,5 +1378,6 @@ else if (location.hash === '#hook' || $('app').dataset.start === 'hook') station
 else if (location.hash === '#stack' || $('app').dataset.start === 'stack') station.openStack();
 else if (location.hash === '#garage' || $('app').dataset.start === 'garage') station.openGarage();
 else if (location.hash === '#rescue' || $('app').dataset.start === 'rescue') station.openRescue();
+else if (!location.hash || location.hash === '#rush') station.openRush();
 syncStation();
 requestAnimationFrame(animate);

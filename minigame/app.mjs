@@ -278,7 +278,7 @@ export class NativeGame {
       this.stationView.press(label);
       this.menuFinger = {
         label,
-        aiming:this.stationView.aim(label,p.clientX,'start'),
+        aiming:this.stationView.aim(label,p.clientX,'start',p.clientY),
         id: p.identifier,
         start: p.clientY,
         y: p.clientY,
@@ -286,6 +286,7 @@ export class NativeGame {
         moved: false,
       };
     } else if (method === 'cancel') {
+      if (points.length && !points.some(p => p.identifier === this.menuFinger?.id)) return true;
       this.stationView.aim(this.menuFinger?.label,0,'cancel');
       this.stationView.press();
       this.menuFinger = null;
@@ -371,6 +372,7 @@ export class NativeGame {
     this.panelPaintedAt = null;
   }
   suspend() {
+    this.station?.rush?.pause();
     this.stationView?.aim(this.menuFinger?.label,0,'cancel');
     this.stationView?.press();
     this.menuFinger = null;

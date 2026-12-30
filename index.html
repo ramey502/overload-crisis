@@ -4,207 +4,46 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#28a9ef" />
+    <meta name="theme-color" content="#103a5c" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="description" content="三港同车，18 种动物混装。同号相碰升一级，集齐三冠继续挑战！" />
-    <title>超载危机 · 叠箱快运</title>
-    <link rel="icon" type="image/png" href="./assets/brand/icon-overload-512.png" />
-    <link rel="preload" as="image" href="./assets/yard.webp" />
-    <link rel="preload" as="image" href="./assets/parcels.webp" />
-    <link rel="preload" as="image" href="./assets/interface.webp" />
-    <link rel="stylesheet" href="./style.css" />
+    <meta name="description" content="船都快翻了，大橘还在睡！" />
+    <title>超载危机 · 猫船要翻了</title>
+    <link rel="icon" type="image/png" sizes="64x64" href="./assets/brand/icon-catboat-64.png" />
+    <style>
+      body {
+        margin: 0;
+        padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+        overflow: hidden;
+        background: #103a5c;
+        color: white;
+        text-align: center;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+      }
+      p {
+        position: fixed;
+        top: 40%;
+        width: 100%;
+        pointer-events: none;
+      }
+      canvas[data-ready] + p {
+        display: none;
+      }
+    </style>
   </head>
   <body>
-    <main id="app" class="loading" aria-busy="true">
-      <section id="station-screen" aria-label="搬运站" hidden><canvas></canvas></section>
-      <header class="masthead">
-        <h1 class="game-logo"><span class="sr-only">超载危机</span></h1>
-        <div class="header-tools">
-          <span class="load"><span id="load-label">已装</span> <b id="loaded">0</b><small id="load-unit"> 件</small></span>
-        </div>
-        <div class="earnings">
-          <i class="coin" aria-hidden="true"></i
-          ><span class="earnings-caption">本车运费</span><strong><small>¥</small><b id="score">0</b></strong>
-        </div>
-        <div class="mistakes" id="drop-status" role="group">
-          <div id="lives" aria-hidden="true"><i></i><i></i><i></i></div>
-          <span id="lost-count" aria-hidden="true">掉落 0/3</span>
-        </div>
-      </header>
-      <section id="stage" aria-label="装货区，拖动选好的货物，松手放下">
-        <div class="stage-tools">
-          <button id="game-pause" type="button">暂停</button><span id="current-car"></span>
-        </div>
-        <button type="button" id="restock" hidden>补单 ×1</button>
-        <button id="p3-live-open" class="p3-entry" hidden>活动中心</button>
-        <button id="dispatch-open" hidden>我的车库</button>
-        <button id="challenge-open" hidden>搬运挑战</button>
-        <div id="skill-hud" hidden>
-          <div id="skill-objective" role="status" aria-live="polite"></div>
-          <button id="skill-exit">返回</button>
-          <button id="skill-quick-retry" hidden>重试</button>
-        </div>
-        <div id="transport-hud" role="status" aria-live="polite" hidden><strong></strong><span></span></div>
-        <canvas id="world" aria-hidden="true"></canvas>
-
-        <div id="toast" role="status" aria-live="polite"></div>
-        <div id="risk-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-        <div id="landing-order" class="sr-only" role="status" aria-live="polite"></div>
-        <div id="onboarding-status" class="sr-only" role="status" aria-live="polite"></div>
-      </section>
-      <section id="workbench" aria-label="选货与操作">
-        <span id="turn" aria-label="第1次选择" hidden>第 1 件</span>
-        <div id="choices" aria-label="选择一件货物"></div>
-        <div class="actions">
-          <span id="workbench-status" role="status">拖动货物上车</span>
-          <button id="rotate-cargo" type="button" aria-label="旋转货物 90 度" hidden disabled>旋转 90°</button>
-          <button id="checkout" hidden disabled><span>发车</span><strong hidden></strong></button>
-        </div>
-      </section>
-      <div
-        id="result"
-        class="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="result-title"
-        hidden
-      >
-        <section class="receipt" aria-labelledby="result-title">
-          <div class="receipt-coin" aria-hidden="true"></div>
-          <h2 id="result-title">货到站了</h2>
-          <p id="result-subtitle"></p>
-          <div class="receipt-total">
-            <span>本车实收</span><strong>¥<b id="result-score">0</b></strong>
-          </div>
-          <div class="receipt-line"><span>送达货物</span><strong id="result-cargo"></strong></div>
-          <div class="receipt-line" id="result-loss-row"><span id="result-loss"></span><strong id="result-loss-detail"></strong></div>
-          <p id="result-order" class="order-stamp" hidden></p>
-          <p id="result-message" class="receipt-message" hidden></p>
-          <small id="result-save" hidden>进度暂存本次游戏</small>
-          <button id="restart">再装一车</button>
-          <div class="result-secondary">
-            <button id="new-run" class="secondary-result">返回大厅</button>
-            <button id="result-options" class="secondary-result">本局选项</button>
-          </div>
-          <p id="share-status" role="status" aria-live="polite" hidden></p>
-          <textarea
-            id="share-copy"
-            aria-label="可复制的挑战文案"
-            rows="3"
-            readonly
-            hidden
-          ></textarea>
-        </section>
-      </div>
-      <div
-        id="dispatch"
-        class="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="dispatch-title"
-        hidden
-      >
-        <section class="dispatch-panel">
-          <h2 id="dispatch-title">我的车库</h2>
-          <button id="p3-garage-open" class="p3-entry" hidden>外观</button>
-          <button id="skill-open" hidden>搬运挑战</button>
-          <button id="dispatch-close" aria-label="返回当前游戏">×</button>
-          <div class="dispatch-grid vehicle-grid">
-            <button class="vehicle-card" data-vehicle="trolley">
-              <canvas class="vehicle-art" aria-hidden="true"></canvas
-              ><span class="vehicle-info"
-                ><b>经典推车</b><small>窄板平衡</small><canvas class="mastery-stars" aria-hidden="true"></canvas><span class="vehicle-status"></span
-              ></span>
-            </button>
-            <button class="vehicle-card" data-vehicle="flatbed">
-              <canvas class="vehicle-art" aria-hidden="true"></canvas
-              ><span class="vehicle-info"
-                ><b>宽板车</b><small>横向铺搭</small><canvas class="mastery-stars" aria-hidden="true"></canvas><span class="vehicle-status"></span
-              ></span>
-            </button>
-            <button class="vehicle-card" data-vehicle="tricycle">
-              <canvas class="vehicle-art" aria-hidden="true"></canvas
-              ><span class="vehicle-info"
-                ><b>小三轮</b><small>挡边接住小件</small><canvas class="mastery-stars" aria-hidden="true"></canvas><span class="vehicle-status"></span
-              ></span>
-            </button>
-            <button class="vehicle-card" data-vehicle="shortbed">
-              <canvas class="vehicle-art" aria-hidden="true"></canvas
-              ><span class="vehicle-info"
-                ><b>长货台搬运车</b><small>重货与偏重货</small><canvas class="mastery-stars" aria-hidden="true"></canvas
-                ><span class="vehicle-status"></span
-              ></span>
-            </button>
-          </div>
-          <p id="dispatch-progress"></p>
-          <progress id="dispatch-meter" max="1" value="0"></progress>
-          <p id="dispatch-record"></p>
-          <p id="dispatch-mastery-goal" hidden></p>
-          <div class="dispatch-actions">
-            <button id="dispatch-orders" class="skill-secondary">运输订单</button>
-            <button id="dispatch-start">接活开工</button>
-          </div>
-        </section>
-      </div>
-      <div id="p3-screen" role="dialog" aria-modal="true" aria-label="活动与外观" hidden>
-        <canvas id="p3-canvas" tabindex="0" aria-label="活动与外观面板"></canvas>
-      </div>
-      <div id="challenge-center" class="modal challenge-modal" role="dialog" aria-modal="true" aria-labelledby="challenge-title" hidden>
-        <section class="challenge-panel">
-          <header><h2 id="challenge-title"></h2><p id="challenge-subtitle"></p></header>
-          <div id="challenge-body"></div>
-          <div id="challenge-actions" class="challenge-actions"></div>
-          <p id="challenge-share-status" role="status" hidden></p>
-          <textarea id="challenge-share-copy" aria-label="可复制的挑战分享内容" rows="3" readonly hidden></textarea>
-        </section>
-      </div>
-
-      <div id="transport-board" class="modal challenge-modal" role="dialog" aria-modal="true" aria-labelledby="transport-title" hidden>
-        <section class="challenge-panel transport-panel">
-          <header><h2 id="transport-title">运输订单</h2><p id="transport-vehicle"></p></header>
-          <div id="transport-list"></div>
-          <div class="challenge-actions">
-            <button id="transport-start" class="skill-primary">自由开工</button>
-            <button id="transport-close" class="skill-secondary">返回车库</button>
-          </div>
-        </section>
-      </div>
-
-      <div id="skill-board" class="modal" role="dialog" aria-modal="true" aria-labelledby="skill-board-title" hidden>
-        <section class="skill-panel">
-          <h2 id="skill-board-title">技巧训练场</h2>
-          <p class="skill-board-subtitle">选择要练习的装载技巧</p>
-          <div id="skill-cards"></div>
-          <button id="skill-start" class="skill-primary">开始挑战</button>
-          <button id="skill-close" class="skill-secondary">返回挑战中心</button>
-        </section>
-      </div>
-      <div id="skill-result" class="modal" role="dialog" aria-modal="true" aria-labelledby="skill-result-title" hidden>
-        <section class="receipt skill-receipt">
-          <div class="receipt-coin" aria-hidden="true"></div>
-          <p class="eyebrow">技巧训练场</p>
-          <h2 id="skill-result-title"></h2>
-          <p id="skill-result-reason"></p>
-          <div class="receipt-line"><span>送达</span><strong id="skill-result-delivered"></strong></div>
-          <div class="receipt-line"><span>掉落</span><strong id="skill-result-lost"></strong></div>
-          <div class="receipt-line"><span>挑战实收</span><strong id="skill-result-score"></strong></div>
-          <p id="skill-result-save" hidden>完成记录暂存本次游戏</p>
-          <button id="skill-retry" class="skill-primary">再挑战一次</button>
-          <button id="skill-return" class="skill-secondary">返回挑战中心</button>
-        </section>
-      </div>
-      <div id="rotate-phone">
-        <span>↻</span><strong>竖起手机，开始装车</strong>
-        <p>一只手，也能稳稳当当。</p>
-      </div>
-      <div id="loading" role="status">
-        <span class="loading-box">▣</span><strong>正在把推车搬过来…</strong>
-      </div>
-      <div id="load-error" role="alert" hidden>装货站还没准备好。<br />请刷新页面重试。</div>
-    </main>
-    <script src="./node_modules/matter-js/build/matter.min.js"></script>
-    <script type="module" src="./src/game.mjs"></script>
+    <canvas aria-label="左右滑动，引猫稳住船。翻船后轻触再来一局。"></canvas>
+    <p role="status">猫咪上船中…</p>
+    <script type="module" src="./labs/catboat/web.mjs"></script>
   </body>
 </html>
